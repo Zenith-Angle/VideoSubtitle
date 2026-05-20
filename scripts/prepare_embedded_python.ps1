@@ -1,0 +1,108 @@
+param(
+    [string]$Python = "python",
+    [string]$ReleaseDir = "release",
+    [string]$EmbeddedDir = "embedded-python",
+    [string]$BackendDir = "backend",
+    [string]$Requirements = "requirements-runtime.txt",
+    [switch]$SkipInstall,
+    [switch]$Force
+)
+
+$ErrorActionPreference = "Stop"
+
+function Resolve-ProjectRoot {
+    $scriptDir = Split-Path -Parent $PSCommandPath
+    return (Resolve-Path (Join-Path $scriptDir "..")).Path
+}
+
+function Copy-DirectoryClean {
+    param(
+        [Parameter(Mandatory = $true)][string]$Source,
+        [Parameter(Mandatory = $true)][string]$Destination,
+        [switch]$Force
+    )
+    if (Test-Path $Destination) {
+        if (-not $Force) {
+            throw "Destination exists: $Destination. Use -Force to overwrite."
+        }
+        Remove-Item -LiteralPath $Destination -Recurse -Force
+    }
+    New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+    Copy-Item -LiteralPath $Source -Destination $Destination -Recurse -Force
+}
+
+$projectRoot = Resolve-ProjectRoot
+$releasePath = Join-Path $projectRoot $ReleaseDir
+$embeddedPath = Join-Path $releasePath $EmbeddedDir
+$backendPath = Join-Path $embeddedPath $BackendDir
+$requirementsPath = Join-Path $projectRoot $Requirements
+
+if (-not (Test-Path $requirementsPath)) {
+    throw "requirements file not found: $requirementsPath"
+}
+
+New-Item -ItemType Directory -Force -Path $releasePath | Out-Null
+
+if (-not (Test-Path $embeddedPath)) {
+    New-Item -ItemType Directory -Force -Path $embeddedPath | Out-Null
+}
+
+$pythonCommand = Get-Command $Python -ErrorAction SilentlyContinue
+if (-not $pythonCommand -or -not (Test-Path $pythonCommand.Source)) {
+    throw "Python executable not found: $Python"
+}
+$pythonExeSource = $pythonCommand.Source
+$pythonHome = Split-Path -Parent $pythonExeSource
+$pythonExeTarget = Join-Path $embeddedPath "python.exe"
+if (-not (Test-Path $pythonExeTarget)) {
+    Write-Host "Copying current Python runtime to embedded-python: $pythonHome"
+    Copy-Item -LiteralPath (Join-Path $pythonHome "*") -Destination $embeddedPath -Recurse -Force
+}
+if (-not (Test-Path $pythonExeTarget)) {
+    Copy-Item -LiteralPath $pythonExeSource -Destination $pythonExeTarget -Force
+}
+
+if (-not (Test-Path $backendPath)) {
+    New-Item -ItemType Directory -Force -Path $backendPath | Out-Null
+}
+$backendPackagePath = Join-Path $backendPath "video_subtitle"
+if (Test-Path $backendPackagePath) {
+    Remove-Item -LiteralPath $backendPackagePath -Recurse -Force
+}
+Copy-Item -LiteralPath (Join-Path $projectRoot "video_subtitle") -Destination $backendPath -Recurse -Force
+Copy-Item -LiteralPath $requirementsPath -Destination (Join-Path $backendPath "requirements-runtime.txt") -Force
+
+$launcher = @"
+`$ErrorActionPreference = "Stop"
+`$root = Split-Path -Parent `$PSCommandPath
+`$embedded = Join-Path `$root "$EmbeddedDir"
+`$backend = Join-Path `$embedded "$BackendDir"
+`$env:PYTHONPATH = `$backend
+`$pythonExe = Join-Path `$embedded "python.exe"
+if (Test-Path `$pythonExe) {
+    & `$pythonExe -m video_subtitle.main @args
+} else {
+    & "$Python" -m video_subtitle.main @args
+}
+"@
+Set-Content -LiteralPath (Join-Path $releasePath "run-backend.ps1") -Value $launcher -Encoding UTF8
+
+$modelNote = @"
+VideoSubtitle release model policy
+
+- This build script does not copy, move, or download the models directory.
+- Default model directory: $projectRoot\models
+- For a portable package, place a complete models directory under release\models,
+  or configure an absolute model path in config.json.
+- User configuration file: release\config.json (auto-created on first run).
+  If this file does not exist, the backend falls back to default settings.
+"@
+Set-Content -LiteralPath (Join-Path $releasePath "MODELS.txt") -Value $modelNote -Encoding UTF8
+
+if (-not $SkipInstall) {
+    & $pythonExeTarget -s -m pip install --upgrade pip
+    & $pythonExeTarget -s -m pip install -r $requirementsPath
+}
+
+Write-Host "Release backend prepared: $releasePath"
+Write-Host "Models were not copied. See MODELS.txt."

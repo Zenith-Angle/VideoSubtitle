@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "VideoSubtitle 默认桌面能力",
+  "windows": ["main"],
+  "permissions": ["core:default", "dialog:default", "dialog:allow-open"]
+}

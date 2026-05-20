@@ -1,0 +1,60 @@
+# Python 缓存与本地虚拟环境
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+env/
+
+# Node 依赖与前端构建产物
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Tauri/Rust 构建产物
+frontend/src-tauri/target/
+
+# 运行时缓存、日志与进程标记
+cache/
+logs/
+release/cache/
+release/logs/
+release/embedded-python/logs/
+.playwright-mcp/
+.repro_*_pid
+.repro_task_id
+.repro_tauri_task_id
+.watchdog_*_pid
+
+# 本机用户配置和运行配置；默认模板保留在源码中
+release/config.json
+*.local.json
+*.local.toml
+*.env
+*.env.*
+
+# 打包运行时和下载模型体积过大，不纳入普通 Git 历史
+release/embedded-python/
+release/models/
+models/
+
+# 打包副产物
+release-public/
+release/*.exe
+*.msi
+*.zip
+*.7z
+*.tar
+*.tar.gz
+playwright-ui-snapshot.md
+
+# 操作系统与编辑器噪声
+Thumbs.db
+Desktop.ini
+.DS_Store
+.idea/
+.vscode/

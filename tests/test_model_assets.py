@@ -1,0 +1,60 @@
+from __future__ import annotations
+
+import pytest
+
+from video_subtitle.infra.asr_providers import SenseVoiceProvider
+from video_subtitle.infra.model_assets import ASR_PRESET_ORDER, check_all_model_assets, check_model_asset
+from video_subtitle.infra.models import AsrOptions
+
+
+def test_model_asset_missing_is_reported(tmp_path) -> None:
+    status = check_model_asset(tmp_path, "large-v3-turbo")
+    assert status.available is False
+    assert status.missing_files
+
+
+@pytest.mark.parametrize("removed_name", ["large-v3", "medium", "small", "base", "tiny"])
+def test_removed_faster_whisper_weights_are_not_model_specs(tmp_path, removed_name: str) -> None:
+    with pytest.raises(Exception):
+        check_model_asset(tmp_path, removed_name)
+
+
+def test_model_listing_contains_only_three_asr_presets_and_translation_models(tmp_path) -> None:
+    statuses = check_all_model_assets(tmp_path)
+    names = [status.name for status in statuses]
+
+    assert names[:3] == list(ASR_PRESET_ORDER)
+    assert not {"large-v3", "medium", "small", "base", "tiny"} & set(names)
+    assert "nllb-200-distilled-600m-ct2" in names
+    assert "opus-mt-ja-zh-ct2" in names
+
+
+def test_sensevoice_reports_audio_time_progress(monkeypatch, tmp_path) -> None:
+    audio = tmp_path / "audio.wav"
+    audio.write_bytes(b"fake")
+    calls: list[tuple[int, str, dict | None]] = []
+
+    class FakeModel:
+        def generate(self, **kwargs):
+            return [{"text": "你好", "value": [0, 1000]}]
+
+    provider = SenseVoiceProvider(tmp_path)
+    monkeypatch.setattr(provider, "_load_model", lambda: FakeModel())
+    monkeypatch.setattr("video_subtitle.infra.asr_providers._probe_audio_duration", lambda _audio: 90.0)
+    monkeypatch.setattr(
+        "video_subtitle.infra.asr_providers._split_audio_for_progress",
+        lambda _audio, _chunk_seconds: [
+            (_audio, 0.0, 30.0, False),
+            (_audio, 30.0, 60.0, False),
+            (_audio, 60.0, 90.0, False),
+        ],
+    )
+
+    transcript = provider.transcribe(
+        audio,
+        AsrOptions(model_name="sensevoice", progress_callback=lambda pct, detail, extra=None: calls.append((pct, detail, extra))),
+    )
+
+    assert transcript.duration == 90.0
+    assert [call[2]["processed_seconds"] for call in calls if call[2] and call[0] < 100] == [0.0, 30.0, 30.0, 60.0, 60.0, 90.0]
+    assert calls[-1][0] == 100

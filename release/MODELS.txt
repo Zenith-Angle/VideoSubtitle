@@ -1,0 +1,8 @@
+﻿VideoSubtitle release model policy
+
+- This build script does not copy, move, or download the models directory.
+- Default model directory: C:\CodeProgram\Python\VideoSubtitle\models
+- For a portable package, place a complete models directory under release\models,
+  or configure an absolute model path in config.json.
+- User configuration file: release\config.json (auto-created on first run).
+  If this file does not exist, the backend falls back to default settings.

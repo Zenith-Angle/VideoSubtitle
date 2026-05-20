@@ -1,0 +1,42 @@
+from __future__ import annotations
+
+from video_subtitle.config.manager import ConfigManager
+
+
+def test_default_config_uses_project_models(config_manager: ConfigManager) -> None:
+    cfg = config_manager.get()
+    assert cfg["paths"]["model_dir"].endswith("VideoSubtitle\\models")
+    assert cfg["asr"]["preset"] == "large-v3-turbo"
+    assert cfg["asr"]["model"] == "large-v3-turbo"
+    assert cfg["llm"]["fallback_chain"] == ["deepseek_flash", "local_ct2_nllb"]
+    assert set(cfg["llm"]["profiles"]) == {"deepseek_flash", "local_ct2_nllb"}
+    assert cfg["llm"]["profiles"]["deepseek_flash"]["provider"] == "openai-completions"
+    assert cfg["llm"]["profiles"]["deepseek_flash"]["api"] == "openai-completions"
+    assert cfg["llm"]["profiles"]["deepseek_flash"]["thinking"] == "disabled"
+    assert cfg["translation"]["enabled"] is True
+
+
+def test_update_and_profile_management(config_manager: ConfigManager) -> None:
+    config_manager.update({"paths": {"model_dir": "models"}})
+    assert config_manager.model_dir().name == "models"
+    config_manager.upsert_profile(
+        "demo",
+        {
+            "provider": "openai_compatible",
+            "model_id": "deepseek-v4-flash",
+            "api_key": "",
+            "base_url": "https://api.deepseek.com",
+        },
+    )
+    assert "demo" in config_manager.llm_profiles()
+    config_manager.set_fallback_chain(["demo"])
+    assert config_manager.fallback_chain() == ["demo"]
+    assert config_manager.delete_profile("demo") is True
+
+
+def test_old_asr_engine_model_config_maps_to_preset(config_manager: ConfigManager) -> None:
+    cfg = config_manager.update({"asr": {"engine": "whisperx", "model": "large-v3-turbo"}})
+
+    assert cfg["asr"]["preset"] == "whisperx-silero-optimized"
+    assert cfg["asr"]["engine"] == "whisperx"
+    assert cfg["asr"]["model"] == "large-v3-turbo"

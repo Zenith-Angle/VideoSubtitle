@@ -1,0 +1,85 @@
+from __future__ import annotations
+
+import time
+from types import SimpleNamespace
+
+from video_subtitle.domain.enums import InputType, TaskStatus
+from video_subtitle.services.batch_service import BatchRegistry
+
+
+def wait_until(predicate, timeout: float = 2.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.01)
+    raise AssertionError("等待条件超时")
+
+
+class FakeTaskRegistry:
+    def __init__(self) -> None:
+        self.created: list[tuple[object, InputType]] = []
+        self.tasks = {}
+
+    def create(self, path, input_type):
+        self.created.append((path, input_type))
+        task = SimpleNamespace(
+            task_id=f"task-{len(self.created)}",
+            pause=lambda: setattr(task, "paused", True),
+            resume=lambda: setattr(task, "resumed", True),
+            cancel=lambda: setattr(task, "cancelled", True),
+            thread=SimpleNamespace(join=lambda: None),
+            paused=False,
+            resumed=False,
+            cancelled=False,
+        )
+        self.tasks[task.task_id] = task
+        return task
+
+    def get(self, task_id):
+        return self.tasks.get(task_id)
+
+    def delete(self, task_id):
+        self.tasks.pop(task_id, None)
+        return True
+
+
+def test_batch_registry_scans_inputs_and_skips_videos_with_existing_subtitles(tmp_path) -> None:
+    video_with_subtitle = tmp_path / "movie.mp4"
+    existing_subtitle = tmp_path / "movie_JP.srt"
+    standalone_subtitle = tmp_path / "standalone.srt"
+    video_without_subtitle = tmp_path / "clip.mkv"
+    audio = tmp_path / "voice.flac"
+    note = tmp_path / "note.txt"
+    for path in [video_with_subtitle, existing_subtitle, standalone_subtitle, video_without_subtitle, audio, note]:
+        path.write_text("", encoding="utf-8")
+
+    tasks = FakeTaskRegistry()
+    registry = BatchRegistry(tasks)  # type: ignore[arg-type]
+    batch = registry.create(tmp_path)
+
+    wait_until(lambda: batch.status == TaskStatus.FINISHED)
+
+    created_paths = [path.name for path, _ in tasks.created]
+    assert "movie.mp4" not in created_paths
+    assert created_paths == ["clip.mkv", "movie_JP.srt", "standalone.srt", "voice.flac"]
+    assert tasks.created[-1][1] == InputType.AUDIO
+    assert batch.completed == 4
+    assert batch.total == 4
+
+
+def test_batch_pause_resume_cancel_delegates_to_children(tmp_path) -> None:
+    tasks = FakeTaskRegistry()
+    registry = BatchRegistry(tasks)  # type: ignore[arg-type]
+    child = tasks.create(tmp_path / "a.srt", InputType.SUBTITLE)
+    batch = registry.create(tmp_path / "empty")
+    batch.child_task_ids.append(child.task_id)
+
+    registry.pause(batch.batch_id)
+    registry.resume(batch.batch_id)
+    registry.cancel(batch.batch_id)
+
+    assert batch.status == TaskStatus.CANCELLED
+    assert child.paused is True
+    assert child.resumed is True
+    assert child.cancelled is True

@@ -1,0 +1,64 @@
+{
+  "theme": "system",
+  "llm": {
+    "timeout": 180,
+    "mode": "local",
+    "fallback_chain": [
+      "deepseek_flash",
+      "local_ct2_nllb"
+    ],
+    "profiles": {
+      "deepseek_flash": {
+        "provider": "openai-completions",
+        "api": "openai-completions",
+        "model_id": "deepseek-v4-flash",
+        "api_key": "",
+        "base_url": "https://api.deepseek.com",
+        "region": "",
+        "thinking": "disabled",
+        "reasoning_effort": "",
+        "timeout": 180
+      },
+      "local_ct2_nllb": {
+        "provider": "local_ct2",
+        "model_id": "nllb-200-distilled-600m-ct2",
+        "api_key": "",
+        "base_url": "",
+        "region": "",
+        "timeout": 60
+      }
+    }
+  },
+  "asr": {
+    "preset": "large-v3-turbo",
+    "asr_preset": "large-v3-turbo",
+    "engine": "faster-whisper",
+    "model": "large-v3-turbo",
+    "device": "auto",
+    "compute_type": "int8",
+    "language": "auto",
+    "vad_filter": true,
+    "beam_size": 5
+  },
+  "translation": {
+    "enabled": true,
+    "style": "natural_subtitle",
+    "batch_size": 512,
+    "max_batch_chars": 0,
+    "context_before": 24,
+    "context_after": 6,
+    "max_retries": 3,
+    "concurrency": 1,
+    "max_chars_per_line": 100,
+    "batch_file_concurrency": 2,
+    "context_strategy": "partial",
+    "auto_performance": true,
+    "primary_profile": "deepseek_flash"
+  },
+  "paths": {
+    "ffmpeg_path": "",
+    "model_dir": "C:\\CodeProgram\\Python\\VideoSubtitle\\models",
+    "cache_dir": "",
+    "keep_temp_audio": false
+  }
+}

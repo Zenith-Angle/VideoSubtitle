@@ -1,0 +1,75 @@
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+
+from video_subtitle.config.manager import ConfigManager
+from video_subtitle.domain.models import SubtitleSegment
+from video_subtitle.infra.asr_providers import create_asr_provider
+from video_subtitle.infra.model_assets import resolve_asr_preset
+from video_subtitle.infra.models import AsrOptions
+
+
+class ASRService:
+    _semaphore = threading.Semaphore(1)
+
+    def __init__(self, config: ConfigManager):
+        self.config = config
+        self._providers: dict[tuple[str, str], object] = {}
+
+    def transcribe(
+        self,
+        audio_path: Path,
+        progress_callback=None,
+        asr_config_override: dict | None = None,
+    ) -> list[SubtitleSegment]:
+        asr_config = {**self.config.get().get("asr", {}), **(asr_config_override or {})}
+        preset = resolve_asr_preset(
+            asr_config.get("preset") or asr_config.get("asr_preset"),
+            engine=asr_config.get("engine"),
+            model=asr_config.get("model"),
+        )
+        provider = self._provider(preset.provider, preset.model_name)
+        language = None if asr_config.get("language") == "auto" else asr_config.get("language")
+        extra = dict(asr_config.get("extra") or {})
+        if preset.name == "sensevoice-optimized":
+            # 优化预设固定启用本地 VAD 和时间戳输出，确保生产链路写出字幕级时间轴。
+            extra.update({"merge_vad": False, "output_timestamp": True, "batch_size_s": extra.get("batch_size_s", 60)})
+        elif preset.name == "whisperx-silero-optimized":
+            # WhisperX 正式预设固定使用 Silero VAD，避免走需要 pyannote 权限的默认路径。
+            extra.update({"vad_method": "silero", "batch_size": extra.get("batch_size", 16)})
+        with self._semaphore:
+            transcript = provider.transcribe(
+                str(audio_path),
+                AsrOptions(
+                    model_name=preset.model_name,
+                    language=language,
+                    device=asr_config.get("device", "auto"),
+                    compute_type=asr_config.get("compute_type", "int8"),
+                    vad_filter=bool(asr_config.get("vad_filter", True)),
+                    beam_size=int(asr_config.get("beam_size", 5)),
+                    progress_callback=progress_callback,
+                    extra=extra,
+                ),
+            )
+            segments = [
+                SubtitleSegment(
+                    index=index,
+                    start=item.start,
+                    end=item.end,
+                    text=item.text,
+                    language=transcript.language or asr_config.get("language") or "auto",
+                )
+                for index, item in enumerate(transcript.segments, start=1)
+                if item.text.strip()
+            ]
+            return segments
+
+    def _provider(self, engine: str, model: str):
+        key = (engine, model)
+        if key in self._providers:
+            return self._providers[key]
+
+        provider = create_asr_provider(engine, self.config.model_dir())
+        self._providers[key] = provider
+        return provider

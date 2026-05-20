@@ -1,0 +1,15 @@
+# 文本文件统一按 LF 入库，减少 Windows 本地开发时的换行符噪声。
+* text=auto eol=lf
+
+# 二进制与压缩产物不要做文本差异或换行转换。
+*.exe binary
+*.dll binary
+*.pyd binary
+*.ico binary
+*.bin binary
+*.pt binary
+*.msi binary
+*.zip binary
+*.7z binary
+*.tar binary
+*.gz binary

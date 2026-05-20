@@ -1,0 +1,482 @@
+"""ASR provider 实现。
+
+依赖全部延迟导入，保证基础 API、配置页和模型检查在未安装重型依赖时仍可用。
+"""
+
+from __future__ import annotations
+
+import collections
+import re
+import tempfile
+import uuid
+import wave
+from abc import ABC, abstractmethod
+from pathlib import Path
+from typing import Any
+
+from .errors import ProviderError, ProviderUnavailableError
+from .model_assets import require_model_asset
+from .models import AsrOptions, AsrSegment, AsrTranscript
+
+
+class AsrProvider(ABC):
+    name: str
+
+    @abstractmethod
+    def transcribe(self, audio_path: str | Path, options: AsrOptions) -> AsrTranscript:
+        """识别音频并返回标准化结果。"""
+
+
+def _import_optional(module_name: str, package_hint: str) -> Any:
+    try:
+        return __import__(module_name, fromlist=["*"])
+    except ImportError as exc:
+        raise ProviderUnavailableError(f"缺少可选依赖 {package_hint}，请先安装后再启用该 provider") from exc
+
+
+def _clean_sensevoice_text(text: str) -> str:
+    try:
+        from funasr.utils.postprocess_utils import rich_transcription_postprocess
+
+        text = rich_transcription_postprocess(text)
+    except Exception:
+        text = re.sub(r"<\|.*?\|>", "", text)
+    text = re.sub(r"<\|.*?\|>", "", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _split_words_by_time(words: list[str], timestamps: list[Any], base_start: float = 0.0) -> list[AsrSegment]:
+    pieces: list[AsrSegment] = []
+    current_words: list[str] = []
+    current_start: float | None = None
+    current_end: float | None = None
+    for word, timestamp in zip(words, timestamps):
+        if not word or not isinstance(timestamp, (list, tuple)) or len(timestamp) < 2:
+            continue
+        start = base_start + float(timestamp[0]) / 1000.0
+        end = base_start + float(timestamp[1]) / 1000.0
+        if current_start is None:
+            current_start = start
+        current_words.append(word)
+        current_end = end
+        joined = "".join(current_words)
+        duration = (current_end or start) - current_start
+        # SenseVoice 返回的是 word/token 级时间戳，这里按字幕阅读长度重新聚合，避免产生过碎字幕。
+        if duration >= 4.0 or len(joined) >= 42 or re.search(r"[。！？!?]$", joined):
+            pieces.append(
+                AsrSegment(
+                    start=current_start,
+                    end=max(current_end or current_start + 0.5, current_start + 0.5),
+                    text=joined,
+                )
+            )
+            current_words = []
+            current_start = None
+            current_end = None
+    if current_words and current_start is not None:
+        joined = "".join(current_words)
+        pieces.append(
+            AsrSegment(
+                start=current_start,
+                end=max(current_end or current_start + 0.5, current_start + 0.5),
+                text=joined,
+            )
+        )
+    return pieces
+
+
+def _timestamp_value_to_seconds(value: Any) -> tuple[float, float] | None:
+    if not isinstance(value, (list, tuple)) or len(value) < 2:
+        return None
+    if not all(isinstance(item, (int, float)) for item in value[:2]):
+        return None
+    start = float(value[0])
+    end = float(value[1])
+    if start > 1000 or end > 1000:
+        start /= 1000.0
+        end /= 1000.0
+    return start, end
+
+
+def _probe_audio_duration(audio: Path) -> float | None:
+    """读取音频总时长，用于不能流式回调的 ASR provider 展示真实时间进度。"""
+
+    try:
+        import soundfile
+
+        info = soundfile.info(str(audio))
+        if info.frames and info.samplerate:
+            return float(info.frames) / float(info.samplerate)
+    except Exception:
+        pass
+
+    try:
+        with wave.open(str(audio), "rb") as wav:
+            rate = wav.getframerate()
+            frames = wav.getnframes()
+            if rate and frames:
+                return float(frames) / float(rate)
+    except Exception:
+        pass
+
+    return None
+
+
+def _split_audio_for_progress(audio: Path, chunk_seconds: float) -> list[tuple[Path, float, float, bool]]:
+    """把长音频切成临时 wav 片段，让 SenseVoice 可按已处理时长上报进度。"""
+
+    duration = _probe_audio_duration(audio)
+    if not duration or duration <= chunk_seconds:
+        return [(audio, 0.0, duration or 0.0, False)]
+
+    try:
+        import soundfile
+
+        info = soundfile.info(str(audio))
+        sample_rate = int(info.samplerate)
+        chunks: list[tuple[Path, float, float, bool]] = []
+        start_frame = 0
+        index = 0
+        while start_frame < info.frames:
+            frame_count = min(int(chunk_seconds * sample_rate), info.frames - start_frame)
+            data, _sample_rate = soundfile.read(
+                str(audio),
+                start=start_frame,
+                frames=frame_count,
+                dtype="float32",
+                always_2d=True,
+            )
+            chunk_path = Path(tempfile.gettempdir()) / f"videosubtitle_asr_{audio.stem}_{uuid.uuid4().hex}_{index}.wav"
+            soundfile.write(str(chunk_path), data, sample_rate)
+            start = start_frame / sample_rate
+            end = min(duration, (start_frame + frame_count) / sample_rate)
+            chunks.append((chunk_path, start, end, True))
+            start_frame += frame_count
+            index += 1
+        return chunks
+    except Exception:
+        pass
+
+    try:
+        chunks: list[tuple[Path, float, float, bool]] = []
+        with wave.open(str(audio), "rb") as source:
+            frame_rate = source.getframerate()
+            total_frames = source.getnframes()
+            frames_per_chunk = max(1, int(chunk_seconds * frame_rate))
+            index = 0
+            start_frame = 0
+            while start_frame < total_frames:
+                frame_count = min(frames_per_chunk, total_frames - start_frame)
+                source.setpos(start_frame)
+                data = source.readframes(frame_count)
+                chunk_path = Path(tempfile.gettempdir()) / f"videosubtitle_asr_{audio.stem}_{uuid.uuid4().hex}_{index}.wav"
+                with wave.open(str(chunk_path), "wb") as target:
+                    target.setnchannels(source.getnchannels())
+                    target.setsampwidth(source.getsampwidth())
+                    target.setframerate(frame_rate)
+                    target.writeframes(data)
+                start = start_frame / frame_rate
+                end = min(duration, (start_frame + frame_count) / frame_rate)
+                chunks.append((chunk_path, start, end, True))
+                start_frame += frame_count
+                index += 1
+        return chunks or [(audio, 0.0, duration, False)]
+    except Exception:
+        return [(audio, 0.0, duration, False)]
+
+
+def _patch_torchaudio_for_whisperx() -> None:
+    """兼容新版 torchaudio 移除 AudioMetaData 后 WhisperX 的旧导入路径。"""
+
+    soundfile = _import_optional("soundfile", "soundfile")
+    torch = _import_optional("torch", "torch")
+    torchaudio = _import_optional("torchaudio", "torchaudio")
+
+    audio_metadata = collections.namedtuple(
+        "AudioMetaData",
+        ["sample_rate", "num_frames", "num_channels", "bits_per_sample", "encoding"],
+        defaults=[None],
+    )
+
+    def info(path: str | Path, *args: Any, **kwargs: Any) -> Any:
+        data = soundfile.info(str(path))
+        return audio_metadata(
+            sample_rate=data.samplerate,
+            num_frames=data.frames,
+            num_channels=data.channels,
+            bits_per_sample=0,
+            encoding=str(data.format),
+        )
+
+    def load(path: str | Path, frame_offset: int = 0, num_frames: int = -1, *args: Any, **kwargs: Any) -> Any:
+        stop = None if num_frames is None or num_frames < 0 else frame_offset + num_frames
+        data, samplerate = soundfile.read(str(path), start=frame_offset, stop=stop, always_2d=True, dtype="float32")
+        tensor = torch.from_numpy(data.T)
+        return tensor, samplerate
+
+    torchaudio.AudioMetaData = audio_metadata
+    torchaudio.info = info
+    torchaudio.load = load
+
+
+class FasterWhisperProvider(AsrProvider):
+    name = "faster-whisper"
+
+    def __init__(self, model_dir: str | Path | None = None) -> None:
+        self.model_dir = model_dir
+        self._models: dict[tuple[str, str, str], Any] = {}
+
+    def _load_model(self, options: AsrOptions) -> Any:
+        faster_whisper = _import_optional("faster_whisper", "faster-whisper")
+        model_path = require_model_asset(self.model_dir, options.model_name)
+        key = (str(model_path), options.device, options.compute_type)
+        if key not in self._models:
+            # local_files_only 会阻止 faster-whisper 走 HuggingFace 在线下载。
+            self._models[key] = faster_whisper.WhisperModel(
+                str(model_path),
+                device=options.device,
+                compute_type=options.compute_type,
+                local_files_only=True,
+            )
+        return self._models[key]
+
+    def transcribe(self, audio_path: str | Path, options: AsrOptions) -> AsrTranscript:
+        audio = Path(audio_path)
+        if not audio.exists():
+            raise ProviderError(f"音频文件不存在：{audio}")
+        model = self._load_model(options)
+        segments_iter, info = model.transcribe(
+            str(audio),
+            language=options.language,
+            beam_size=options.beam_size,
+            vad_filter=options.vad_filter,
+            **options.extra,
+        )
+        duration = float(getattr(info, "duration", None) or 0)
+        segments: list[AsrSegment] = []
+        last_reported = -1
+        for item in segments_iter:
+            segment = AsrSegment(
+                start=float(item.start),
+                end=float(item.end),
+                text=str(item.text).strip(),
+                confidence=getattr(item, "avg_logprob", None),
+                words=[getattr(word, "__dict__", {}) for word in (getattr(item, "words", None) or [])],
+            )
+            segments.append(segment)
+            if options.progress_callback and duration > 0:
+                # faster-whisper 是生成器，按已输出片段的结束时间近似反映“当前音频已识别到哪里”。
+                pct = max(1, min(99, int(segment.end / duration * 100)))
+                if pct > last_reported:
+                    last_reported = pct
+                    options.progress_callback(
+                        pct,
+                        f"已识别到 {segment.end:.1f}/{duration:.1f} 秒",
+                        {"processed_seconds": segment.end, "duration_seconds": duration},
+                    )
+        if options.progress_callback:
+            options.progress_callback(
+                100,
+                f"识别完成，共 {len(segments)} 条",
+                {"processed_seconds": duration or None, "duration_seconds": duration or None},
+            )
+        return AsrTranscript(
+            language=getattr(info, "language", None),
+            duration=getattr(info, "duration", None),
+            segments=segments,
+            provider=self.name,
+            model_name=options.model_name,
+            metadata={
+                "language_probability": getattr(info, "language_probability", None),
+            },
+        )
+
+
+class SenseVoiceProvider(AsrProvider):
+    name = "sensevoice"
+
+    def __init__(self, model_dir: str | Path | None = None) -> None:
+        self.model_dir = model_dir
+        self._model: Any | None = None
+
+    def _load_model(self) -> Any:
+        if self._model is not None:
+            return self._model
+        funasr = _import_optional("funasr", "funasr")
+        model_path = require_model_asset(self.model_dir, "sensevoice")
+        vad_path = require_model_asset(self.model_dir, "sensevoice-vad")
+        # disable_update 避免 funasr 在运行时尝试联网更新模型。
+        self._model = funasr.AutoModel(
+            model=str(model_path),
+            trust_remote_code=True,
+            vad_model=str(vad_path),
+            vad_kwargs={"max_single_segment_time": 15000},
+            disable_update=True,
+        )
+        return self._model
+
+    def transcribe(self, audio_path: str | Path, options: AsrOptions) -> AsrTranscript:
+        audio = Path(audio_path)
+        if not audio.exists():
+            raise ProviderError(f"音频文件不存在：{audio}")
+        model = self._load_model()
+        duration = _probe_audio_duration(audio)
+        chunk_seconds = float(options.extra.get("progress_chunk_seconds") or options.extra.get("batch_size_s") or 60)
+        chunks = _split_audio_for_progress(audio, max(15.0, chunk_seconds))
+        segments: list[AsrSegment] = []
+        raw_count = 0
+        timestamp_segments = 0
+        fallback_segments = 0
+        try:
+            for chunk_path, chunk_start, chunk_end, temporary in chunks:
+                if options.progress_callback and duration:
+                    pct = max(1, min(99, int(chunk_start / duration * 100)))
+                    options.progress_callback(
+                        pct,
+                        f"已处理 {chunk_start:.1f}/{duration:.1f} 秒",
+                        {"processed_seconds": chunk_start, "duration_seconds": duration},
+                    )
+                result = model.generate(
+                    input=str(chunk_path),
+                    language=options.language or "auto",
+                    use_itn=options.extra.get("use_itn", True),
+                    batch_size_s=options.extra.get("batch_size_s", 60),
+                    merge_vad=options.extra.get("merge_vad", False),
+                    output_timestamp=options.extra.get("output_timestamp", True),
+                )
+                chunk_items = result if isinstance(result, list) else [result]
+                for item in chunk_items:
+                    if not isinstance(item, dict):
+                        text = _clean_sensevoice_text(str(item))
+                        if text:
+                            start = segments[-1].end + 0.02 if segments else chunk_start
+                            segments.append(AsrSegment(start=start, end=start + min(6.0, max(0.5, len(text) / 8.0)), text=text))
+                            fallback_segments += 1
+                        continue
+
+                    raw_count += 1
+                    text = _clean_sensevoice_text(str(item.get("text", "")))
+                    if not text:
+                        continue
+                    timestamps = item.get("timestamp") or []
+                    words = item.get("words") or []
+                    if timestamps and words:
+                        parts = _split_words_by_time([str(word) for word in words], timestamps, chunk_start)
+                        if parts:
+                            segments.extend(parts)
+                            timestamp_segments += len(parts)
+                            continue
+
+                    value = item.get("value") or item.get("timestamp")
+                    timing = _timestamp_value_to_seconds(value)
+                    if timing:
+                        start_s, end_s = timing
+                        start_s += chunk_start
+                        end_s += chunk_start
+                    else:
+                        # 极端情况下 FunASR 可能缺少 timestamp；用相邻字幕推导占位时间，避免退化成 1 条巨段。
+                        start_s = segments[-1].end + 0.02 if segments else chunk_start
+                        end_s = start_s + min(6.0, max(0.5, len(text) / 8.0))
+                    segments.append(AsrSegment(start=start_s, end=max(end_s, start_s + 0.5), text=text))
+                    fallback_segments += 1
+                if options.progress_callback and duration:
+                    pct = max(1, min(99, int(chunk_end / duration * 100)))
+                    options.progress_callback(
+                        pct,
+                        f"已处理 {chunk_end:.1f}/{duration:.1f} 秒",
+                        {"processed_seconds": chunk_end, "duration_seconds": duration},
+                    )
+                if temporary:
+                    chunk_path.unlink(missing_ok=True)
+        finally:
+            for chunk_path, _chunk_start, _chunk_end, temporary in chunks:
+                if temporary:
+                    chunk_path.unlink(missing_ok=True)
+        if options.progress_callback:
+            options.progress_callback(
+                100,
+                f"识别完成，共 {len(segments)} 条",
+                {"processed_seconds": duration or max((segment.end for segment in segments), default=0.0), "duration_seconds": duration},
+            )
+        return AsrTranscript(
+            language=options.language,
+            duration=duration,
+            segments=segments,
+            provider=self.name,
+            model_name=options.model_name,
+            metadata={
+                "raw_count": raw_count,
+                "timestamp_segments": timestamp_segments,
+                "fallback_segments": fallback_segments,
+            },
+        )
+
+
+class WhisperXProvider(AsrProvider):
+    name = "whisperx"
+
+    def __init__(self, model_dir: str | Path | None = None) -> None:
+        self.model_dir = model_dir
+        self._models: dict[tuple[str, str], Any] = {}
+
+    def _load_model(self, options: AsrOptions) -> Any:
+        _patch_torchaudio_for_whisperx()
+        whisperx = _import_optional("whisperx", "whisperx")
+        model_path = require_model_asset(self.model_dir, options.model_name)
+        key = (str(model_path), options.device)
+        if key not in self._models:
+            # download_root 指向已存在本地目录，避免隐式写入模型缓存。
+            self._models[key] = whisperx.load_model(
+                str(model_path),
+                device=options.device,
+                compute_type=options.compute_type,
+                download_root=str(model_path),
+                language=options.language,
+                vad_method=options.extra.get("vad_method", "silero"),
+            )
+        return self._models[key]
+
+    def transcribe(self, audio_path: str | Path, options: AsrOptions) -> AsrTranscript:
+        _patch_torchaudio_for_whisperx()
+        whisperx = _import_optional("whisperx", "whisperx")
+        audio = Path(audio_path)
+        if not audio.exists():
+            raise ProviderError(f"音频文件不存在：{audio}")
+        model = self._load_model(options)
+        loaded_audio = whisperx.load_audio(str(audio))
+        result = model.transcribe(loaded_audio, batch_size=int(options.extra.get("batch_size", 16)))
+        segments = [
+            AsrSegment(
+                start=float(item.get("start", 0.0)),
+                end=float(item.get("end", 0.0)),
+                text=str(item.get("text", "")).strip(),
+                words=item.get("words", []) or [],
+            )
+            for item in result.get("segments", [])
+        ]
+        if options.progress_callback:
+            max_end = max((segment.end for segment in segments), default=0.0)
+            options.progress_callback(
+                100,
+                f"识别完成，共 {len(segments)} 条，最长时间轴 {max_end:.1f} 秒",
+                {"processed_seconds": max_end or None, "duration_seconds": max_end or None},
+            )
+        return AsrTranscript(
+            language=result.get("language"),
+            duration=None,
+            segments=segments,
+            provider=self.name,
+            model_name=options.model_name,
+            metadata={"raw_keys": list(result.keys())},
+        )
+
+
+def create_asr_provider(provider: str, model_dir: str | Path | None = None) -> AsrProvider:
+    normalized = provider.strip().lower().replace("_", "-")
+    if normalized == "faster-whisper":
+        return FasterWhisperProvider(model_dir)
+    if normalized == "sensevoice":
+        return SenseVoiceProvider(model_dir)
+    if normalized == "whisperx":
+        return WhisperXProvider(model_dir)
+    raise ProviderUnavailableError(f"未知 ASR provider：{provider}")
