@@ -1,24 +1,87 @@
 # VideoSubtitle
 
-VideoSubtitle 是一个本地字幕生成与翻译工作台，提供桌面 UI、FastAPI 后端、ASR 转写、字幕整理和多 LLM 翻译链路。
+> Local-first subtitle generation and translation workbench for video, audio and SRT files.
 
-## 功能
+[![Release](https://img.shields.io/github/v/release/Zenith-Angle/VideoSubtitle?label=release)](https://github.com/Zenith-Angle/VideoSubtitle/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
+[![Tauri](https://img.shields.io/badge/Tauri-2.x-24C8DB?logo=tauri&logoColor=white)](frontend/src-tauri/tauri.conf.json)
+[![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=111)](frontend/package.json)
 
-- 支持视频、音频、SRT 字幕和批量目录任务。
-- 音视频输入会通过 `ffmpeg` 转为 16k mono wav 后进入 ASR。
-- 支持 `mp3/wav/m4a/m4s/aac/flac/ogg/opus/wma/aiff/aif` 等常见音频格式。
-- 识别后先整理字幕时间轴，再按配置翻译。
-- 设置页的普通配置即时生效；LLM Profile 编辑需要点击保存后生效。
-- 可关闭“是否翻译”，只生成整理后的原文字幕。
+VideoSubtitle 是一个本地优先的字幕生成与翻译桌面工作台。它面向需要从视频或音频中快速提取字幕、整理时间轴、再翻译成中文字幕的个人工作流：输入媒体文件或已有 SRT，系统会自动完成音频准备、ASR 识别、字幕整理、翻译和结果输出。
 
-## 本地运行
+项目当前重点不是云端协作平台，而是一个可在本机运行、可验证、可脱敏发布的桌面工具。
+
+## Highlights
+
+- **多输入格式**：支持视频、音频、SRT 字幕和批量目录任务。
+- **常见音频直输**：支持 `mp3`、`wav`、`m4a`、`m4s`、`aac`、`flac`、`ogg`、`opus`、`wma`、`aiff`、`aif`。
+- **统一 ASR 链路**：音视频通过 `ffmpeg` 转为 16k mono wav，再进入 ASR。
+- **字幕后处理**：识别或导入字幕后先整理时间轴、切分长句，再进入翻译阶段。
+- **可选翻译**：可关闭“是否翻译”，只生成整理后的原文字幕。
+- **多翻译 Profile**：支持主翻译与 fallback 链，LLM Profile 单独保存生效。
+- **本地配置安全边界**：本机 `release/config.json` 可保留 API Key；公开发布包需要单独脱敏。
+
+## Tech Stack
+
+| Layer | Stack |
+| --- | --- |
+| Desktop shell | Tauri 2, Rust |
+| Frontend | React 18, TypeScript, Vite, lucide-react |
+| Backend API | Python 3.12+, FastAPI, Uvicorn, Pydantic |
+| ASR providers | faster-whisper, FunASR / SenseVoice, WhisperX |
+| Media processing | ffmpeg / ffprobe |
+| Translation | OpenAI-compatible completions, local CTranslate2 / NLLB, fallback translation clients |
+| Packaging | Tauri bundle, PowerShell release scripts, embedded Python runtime |
+| Tests | pytest, TypeScript typecheck |
+
+## Purpose
+
+VideoSubtitle 解决的是一个具体的本地字幕流水线问题：
+
+1. 把视频或音频输入转换为稳定的 ASR 输入。
+2. 从 ASR 输出或已有 SRT 中整理出更适合阅读和翻译的字幕。
+3. 使用本地或远端 LLM/翻译模型批量翻译字幕。
+4. 输出原文 sidecar 与中文字幕文件，便于继续编辑、校对或播放。
+
+适用场景：
+
+- 本地视频/音频资料生成字幕。
+- 已有 SRT 的整理和翻译。
+- 需要在本机保留模型、缓存和 API Key 的字幕处理工作流。
+- 需要公开发布工具但不泄露本机凭证的桌面应用项目。
+
+## Quick Start
+
+### Use A Release Build
+
+下载最新版本：
+
+- [GitHub Releases](https://github.com/Zenith-Angle/VideoSubtitle/releases)
+
+公开发布包使用脱敏配置。首次运行后需要在设置页填写自己的 LLM Profile、API Key 或本地模型路径。
+
+### Run Backend Locally
 
 ```powershell
 pip install -r requirements.txt
 python -m video_subtitle.main
 ```
 
-前端开发：
+默认服务地址：
+
+```text
+http://127.0.0.1:18923
+```
+
+常用健康检查：
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:18923/api/health
+Invoke-RestMethod http://127.0.0.1:18923/api/config/asr/engines
+```
+
+### Run Frontend In Development
 
 ```powershell
 cd frontend
@@ -26,16 +89,134 @@ npm install
 npm run dev
 ```
 
-## 本地构建
+### Build Local Release
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_release.ps1 -SkipInstall -Force
 ```
 
-构建产物会刷新到 `release/`。`release/config.json` 属于本机运行配置，可能包含 API Key，已被 `.gitignore` 排除，不应提交到 Git。
+构建会刷新本机 `release/` 目录。`release/config.json` 属于本机运行配置，可能包含 API Key，默认不进入 Git。
 
-## 安全说明
+## How To Use
 
-- 不要提交 `release/config.json`、`.env*`、`models/`、`release/embedded-python/`、`cache/` 或 `logs/`。
-- 对外发布前应使用脱敏后的独立发布包，确认所有 `api_key`、token、password 等字段为空。
-- 默认配置中的 API Key 为空，用户需要在本机设置页自行填写。
+1. 打开桌面应用或访问后端托管的前端页面。
+2. 在任务创建区域选择输入类型：视频、音频、字幕或批量。
+3. 拖入文件，或通过文件选择器选择输入路径。
+4. 在配置页选择 ASR Preset、源语言、目标语言和是否翻译。
+5. 配置 LLM Profile：
+   - 普通设置修改后即时保存。
+   - LLM Profile 字段需要点击“保存 LLM 配置”后生效。
+6. 创建任务并等待输出。
+
+输出规则：
+
+- 视频/音频任务会写出原文语言后缀 SRT，例如 `movie_eng.srt`。
+- 字幕导入任务会写出整理后的 sidecar，例如 `movie_JP.cleaned.srt`。
+- 翻译开启时会写出目标中文字幕文件，例如 `movie.srt`。
+- 翻译关闭时任务输出指向整理后的原文字幕，不生成中文字幕文件。
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["Tauri + React UI"] --> API["FastAPI backend"]
+    API --> Task["TaskRegistry / BatchRegistry"]
+    Task --> Media["AudioService\nffmpeg / ffprobe"]
+    Media --> ASR["ASRService\nfaster-whisper / SenseVoice / WhisperX"]
+    ASR --> Subtitle["SubtitleService\nparse / normalize / write SRT"]
+    Subtitle --> Decision{"translation.enabled?"}
+    Decision -- "No" --> Output["Original / cleaned SRT"]
+    Decision -- "Yes" --> Translate["TranslationService\nprofile + fallback chain"]
+    Translate --> Cache["Checkpoint / cache"]
+    Cache --> Output
+```
+
+核心目录：
+
+```text
+video_subtitle/
+  api/             FastAPI app, routes, schemas and websocket streams
+  config/          default config, runtime config manager and path resolver
+  domain/          enums, interfaces and task models
+  infra/           ASR providers, model asset checks and translation clients
+  services/        audio, ASR, subtitle, translation, task and batch services
+  utils/           logging, file utilities and secret helpers
+
+frontend/
+  src/             React UI and API client
+  src-tauri/       Tauri desktop shell and backend supervisor
+
+scripts/
+  build_release.ps1              local release builder
+  prepare_embedded_python.ps1    embedded Python runtime preparation
+  check_model_assets.py          model asset validation
+```
+
+## Configuration And Security
+
+默认配置位于：
+
+```text
+video_subtitle/config/default_config.json
+```
+
+本机运行配置位于：
+
+```text
+release/config.json
+```
+
+安全边界：
+
+- `release/config.json` 可能包含 API Key，不应提交。
+- `.env*`、`models/`、`release/embedded-python/`、`cache/`、`logs/` 默认被忽略。
+- 对外发布 portable 包前，应复制一份独立发布目录并清空 `api_key` 等字段。
+- 默认配置中的 API Key 为空，公开仓库不包含个人凭证。
+
+## Supported Inputs
+
+| Type | Extensions |
+| --- | --- |
+| Video | `mp4`, `mkv`, `avi`, `mov`, `webm`, `flv`, `wmv` |
+| Audio | `mp3`, `wav`, `m4a`, `m4s`, `aac`, `flac`, `ogg`, `opus`, `wma`, `aiff`, `aif` |
+| Subtitle | `srt` |
+| Batch | Directory containing supported files |
+
+实际解码能力取决于本机 `ffmpeg` 构建支持。
+
+## Development
+
+Run tests:
+
+```powershell
+python -m pytest
+```
+
+Run frontend typecheck:
+
+```powershell
+cd frontend
+npm exec tsc -- --noEmit
+```
+
+Build frontend:
+
+```powershell
+cd frontend
+npm run build
+```
+
+## Release Notes
+
+当前公开版本：`0.1.2`
+
+- 支持常见音频格式直接输入。
+- 支持 `.m4s` 音频任务推断。
+- 设置页普通配置即时生效。
+- LLM Profile 草稿需要显式保存。
+- 新增“是否翻译”开关。
+- 公开 Release 使用独立脱敏 portable 包。
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
