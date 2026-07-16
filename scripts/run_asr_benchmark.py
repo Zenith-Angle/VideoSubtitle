@@ -256,11 +256,98 @@ class Qwen3Adapter:
         return [TranscriptSegment(0.0, duration, str(text or ""), language, True)]
 
 
+class FunASRNanoAdapter:
+    def __init__(self, model_path: Path, language: str) -> None:
+        self.model_path = model_path
+        self.language = language
+        self.model: Any | None = None
+
+    def load(self) -> None:
+        if self.model is not None:
+            return
+        from funasr import AutoModel
+
+        self.model = AutoModel(
+            model=str(self.model_path),
+            trust_remote_code=True,
+            device="cuda:0",
+            disable_update=True,
+        )
+
+    def transcribe(self, audio_path: Path, duration: float) -> list[TranscriptSegment]:
+        if self.model is None:
+            raise BenchmarkError("candidate model is not loaded")
+        raw = self.model.generate(
+            input=[str(audio_path)],
+            cache={},
+            batch_size=1,
+            language="日文" if self.language == "ja" else self.language,
+            itn=True,
+        )
+        item = raw[0] if isinstance(raw, (list, tuple)) and raw else raw
+        text = str(_segment_value(item, "text", "") or "")
+        timestamps = _segment_value(item, "timestamps", []) or []
+        segments = _split_timestamp_tokens(timestamps, duration, self.language)
+        if segments:
+            timestamp_text = "".join(segment.text for segment in segments)
+            if _compact_transcript_text(timestamp_text) != _compact_transcript_text(text):
+                return [TranscriptSegment(0.0, duration, text, self.language, False)] if text else []
+            return segments
+        return [TranscriptSegment(0.0, duration, text, self.language, True)] if text else []
+
+
+def _compact_transcript_text(value: str) -> str:
+    return re.sub(r"\s+", "", value)
+
+
+def _split_timestamp_tokens(timestamps: Sequence[Any], duration: float, language: str) -> list[TranscriptSegment]:
+    segments: list[TranscriptSegment] = []
+    tokens: list[str] = []
+    start: float | None = None
+    end: float | None = None
+
+    def flush() -> None:
+        nonlocal tokens, start, end
+        text = "".join(tokens).strip()
+        if text and start is not None and end is not None:
+            clipped_start = min(duration, max(0.0, start))
+            clipped_end = min(duration, max(clipped_start, end))
+            segments.append(
+                TranscriptSegment(
+                    clipped_start,
+                    clipped_end,
+                    text,
+                    language,
+                    _valid_timestamp(clipped_start, clipped_end, duration),
+                )
+            )
+        tokens, start, end = [], None, None
+
+    for item in timestamps:
+        token = str(_segment_value(item, "token", "") or "")
+        token_start, start_valid = _safe_float(_segment_value(item, "start_time"), 0.0)
+        token_end, end_valid = _safe_float(_segment_value(item, "end_time"), token_start)
+        if not token or not start_valid or not end_valid:
+            continue
+        if tokens and start is not None and end is not None and token_start - end >= 0.8:
+            flush()
+        if start is None:
+            start = token_start
+        end = token_end
+        tokens.append(token)
+        if re.search(r"[。！？!?]$", token) or len("".join(tokens)) >= 40:
+            flush()
+    flush()
+    return segments
+
+
 def build_adapter(candidate: str, model_path: Path, language: str, model_dir: Path) -> CandidateAdapter:
     if candidate == "sensevoice":
         return SenseVoiceAdapter(model_dir, language)
     if candidate == "qwen3":
         return Qwen3Adapter(model_path, language)
+    if candidate == "funasr_nano":
+        return FunASRNanoAdapter(model_path, language)
     raise BenchmarkError("unsupported candidate")
 
 
@@ -450,7 +537,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixture-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--candidate", choices=("sensevoice", "qwen3"), required=True)
+    parser.add_argument("--candidate", choices=("sensevoice", "qwen3", "funasr_nano"), required=True)
     parser.add_argument("--model-path", type=Path, required=True)
     parser.add_argument("--model-revision", required=True)
     parser.add_argument("--language", default="ja")

@@ -150,6 +150,54 @@ def test_qwen_result_maps_to_one_clip_segment() -> None:
     assert segments == [runner.TranscriptSegment(0.0, 3.5, "hello", "Japanese", True)]
 
 
+def test_funasr_nano_splits_native_timestamps_without_exceeding_clip() -> None:
+    adapter = runner.FunASRNanoAdapter(Path("model"), "ja")
+
+    class FakeModel:
+        def generate(self, **kwargs):
+            assert kwargs["language"] == "日文"
+            return [
+                {
+                    "text": "こんにちは。次です",
+                    "timestamps": [
+                        {"token": "こんにちは。", "start_time": 0.1, "end_time": 0.8},
+                        {"token": "次", "start_time": 2.0, "end_time": 2.4},
+                        {"token": "です", "start_time": 2.4, "end_time": 4.2},
+                    ],
+                }
+            ]
+
+    adapter.model = FakeModel()
+    segments = adapter.transcribe(Path("opening.wav"), 3.5)
+
+    assert segments == [
+        runner.TranscriptSegment(0.1, 0.8, "こんにちは。", "ja", True),
+        runner.TranscriptSegment(2.0, 3.5, "次です", "ja", True),
+    ]
+
+
+def test_funasr_nano_marks_partial_timestamp_text_invalid() -> None:
+    adapter = runner.FunASRNanoAdapter(Path("model"), "ja")
+
+    class FakeModel:
+        def generate(self, **kwargs):
+            return [
+                {
+                    "text": "完全なテキスト",
+                    "timestamps": [
+                        {"token": "完全な", "start_time": 0.1, "end_time": 0.8},
+                        {"token": "", "start_time": 0.8, "end_time": 1.2},
+                    ],
+                }
+            ]
+
+    adapter.model = FakeModel()
+
+    assert adapter.transcribe(Path("opening.wav"), 2.0) == [
+        runner.TranscriptSegment(0.0, 2.0, "完全なテキスト", "ja", False)
+    ]
+
+
 def test_script_can_run_directly_from_repo_root() -> None:
     result = subprocess.run(
         [sys.executable, str(Path(runner.__file__)), "--help"],
