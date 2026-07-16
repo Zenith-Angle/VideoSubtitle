@@ -4,6 +4,7 @@ import pytest
 
 from video_subtitle.domain.models import SubtitleSegment
 from video_subtitle.infra.models import TranslationResponse
+from video_subtitle.infra.translation_clients import OllamaClient, OllamaClientConfig, SAKURA_SYSTEM_PROMPT
 from video_subtitle.services.translation_service import TranslationService
 
 
@@ -110,6 +111,24 @@ def test_client_model_identity_tracks_semantics_without_api_key(config_manager) 
     assert first == same_without_key
     assert first != changed
     assert "secret-a" not in first
+
+
+def test_client_model_identity_uses_effective_sakura_prompt(config_manager) -> None:
+    service = TranslationService(config_manager)
+    client = type(
+        "Client",
+        (),
+        {"clients": [OllamaClient(OllamaClientConfig(model="sakura", prompt_format="sakura"))]},
+    )()
+
+    identity = service._client_model(
+        client,
+        service._options(),
+        [SubtitleSegment(1, 0, 1, "A")],
+        source_lang="ja",
+    )
+
+    assert SAKURA_SYSTEM_PROMPT in identity
 
 
 def test_build_batches_can_keep_whole_file_when_char_limit_disabled(config_manager) -> None:

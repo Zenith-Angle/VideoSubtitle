@@ -197,12 +197,22 @@ SUBTITLE_SYSTEM_PROMPT = (
     "4. 译文中不得残留日文假名；确需保留名称时使用中文常见译名、汉字或音译。"
 )
 
+SAKURA_SYSTEM_PROMPT = (
+    "你是一个视觉小说翻译模型，可以通顺地使用给定的术语表以指定的风格将日文翻译成简体中文，"
+    "并联系上下文正确使用人称代词，注意不要混淆使役态和被动态的主语和宾语，不要擅自添加原文中"
+    "没有的特殊符号，也不要擅自增加或减少换行。"
+)
+
 
 @dataclass(frozen=True)
 class OllamaClientConfig:
     model: str
     base_url: str = "http://127.0.0.1:11434"
     system_prompt: str = SUBTITLE_SYSTEM_PROMPT
+    prompt_format: str = "numbered"
+    temperature: float = 0.2
+    top_p: float | None = None
+    think: bool | None = None
     runtime: OllamaRuntimeOptions = field(default_factory=OllamaRuntimeOptions)
 
 
@@ -211,6 +221,12 @@ class OllamaClient(TranslationClient):
 
     def __init__(self, config: OllamaClientConfig) -> None:
         self.config = config
+
+    @property
+    def effective_system_prompt(self) -> str:
+        if self.config.prompt_format == "sakura" and self.config.system_prompt == SUBTITLE_SYSTEM_PROMPT:
+            return SAKURA_SYSTEM_PROMPT
+        return self.config.system_prompt
 
     def translate_batch(self, request: TranslationRequest, *, check_interrupt: InterruptChecker | None = None) -> TranslationResponse:
         _ensure_non_empty(request.texts)
@@ -224,18 +240,29 @@ class OllamaClient(TranslationClient):
         )
         ensure_ollama_model(self.config.model, runtime)
         max_output_tokens = max(256, len(request.texts) * 80 + 200)
+        system_prompt = self.effective_system_prompt
+        user_prompt = (
+            _format_sakura_prompt(request.texts, request.options)
+            if self.config.prompt_format == "sakura"
+            else _format_numbered_prompt(request.texts, request.options)
+        )
+        model_options: dict[str, Any] = {
+            "temperature": self.config.temperature,
+            "num_predict": max_output_tokens,
+        }
+        if self.config.top_p is not None:
+            model_options["top_p"] = self.config.top_p
         payload = {
             "model": self.config.model,
             "stream": False,
             "messages": [
-                {"role": "system", "content": self.config.system_prompt},
-                {"role": "user", "content": _format_numbered_prompt(request.texts, request.options)},
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
             ],
-            "options": {
-                "temperature": 0.2,
-                "num_predict": max_output_tokens,
-            },
+            "options": model_options,
         }
+        if self.config.think is not None:
+            payload["think"] = self.config.think
         try:
             response = httpx.post(
                 f"{self.config.base_url.rstrip('/')}/api/chat",
@@ -248,7 +275,10 @@ class OllamaClient(TranslationClient):
         data = response.json()
         message = data.get("message") if isinstance(data, dict) else None
         content = message.get("content", "") if isinstance(message, dict) else ""
-        translations = _parse_numbered_response(content, len(request.texts), provider=self.name)
+        if self.config.prompt_format == "sakura":
+            translations = _parse_sakura_response(content, len(request.texts), provider=self.name)
+        else:
+            translations = _parse_numbered_response(content, len(request.texts), provider=self.name)
         return TranslationResponse(translations=translations, provider=self.name, model=self.config.model, raw=data)
 
 
@@ -592,6 +622,23 @@ def _lang_display_name(code: str) -> str:
         "ru": "俄语",
     }
     return mapping.get(code.lower(), code)
+
+
+def _format_sakura_prompt(texts: list[str], options: TranslationOptions) -> str:
+    glossary = options.extra.get("glossary") or {}
+    parts = ["参考以下术语表（可为空，格式为src->dst #备注）："]
+    if isinstance(glossary, dict):
+        parts.extend(f"{source}->{target}" for source, target in glossary.items())
+    parts.append("根据以上术语表的对应关系和备注，将下面的文本从日文翻译成简体中文：")
+    parts.extend(texts)
+    return "\n".join(parts)
+
+
+def _parse_sakura_response(content: str, expected_count: int, *, provider: str) -> list[str]:
+    if not isinstance(content, str) or not content.strip():
+        raise TranslationIntegrityError(f"{provider} 返回为空")
+    lines = [line.strip() for line in content.strip().splitlines()]
+    return _validate_positional_translations(lines, expected_count, provider)
 
 
 def _parse_numbered_response(

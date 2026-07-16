@@ -130,6 +130,10 @@ def test_frontend_config_splits_primary_and_fallback_chain() -> None:
                     "api": "openai-completions",
                     "model_id": "deepseek-v4-flash",
                     "thinking": "disabled",
+                    "prompt_format": "numbered",
+                    "temperature": 0.2,
+                    "top_p": 0.8,
+                    "think": False,
                 },
                 "local_ct2_nllb": {"provider": "local_ct2", "model_id": "nllb-200-distilled-600m-ct2"},
             },
@@ -147,6 +151,10 @@ def test_frontend_config_splits_primary_and_fallback_chain() -> None:
     assert frontend_cfg["llm_profiles"][0]["provider"] == "openai-completions"
     assert frontend_cfg["llm_profiles"][0]["api"] == "openai-completions"
     assert frontend_cfg["llm_profiles"][0]["thinking"] == "disabled"
+    assert frontend_cfg["llm_profiles"][0]["prompt_format"] == "numbered"
+    assert frontend_cfg["llm_profiles"][0]["temperature"] == 0.2
+    assert frontend_cfg["llm_profiles"][0]["top_p"] == 0.8
+    assert frontend_cfg["llm_profiles"][0]["think"] is False
 
 
 def test_frontend_config_merges_primary_and_fallback_chain() -> None:
@@ -166,6 +174,10 @@ def test_frontend_config_merges_primary_and_fallback_chain() -> None:
                 "base_url": "https://api.deepseek.com",
                 "thinking": "disabled",
                 "reasoning_effort": "",
+                "prompt_format": "numbered",
+                "temperature": 0.2,
+                "top_p": 0.8,
+                "think": False,
             },
             {
                 "id": "local_ct2_nllb",
@@ -181,6 +193,10 @@ def test_frontend_config_merges_primary_and_fallback_chain() -> None:
     assert backend_cfg["translation"]["enabled"] is False
     assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["api"] == "openai-completions"
     assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["thinking"] == "disabled"
+    assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["prompt_format"] == "numbered"
+    assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["temperature"] == 0.2
+    assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["top_p"] == 0.8
+    assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["think"] is False
 
 
 def test_frontend_config_preserves_subtitle_planning_options() -> None:

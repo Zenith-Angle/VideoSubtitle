@@ -8,6 +8,8 @@ from video_subtitle.infra.translation_clients import (
     FallbackTranslationClient,
     GoogleTranslateClient,
     GoogleTranslateConfig,
+    OllamaClient,
+    OllamaClientConfig,
     OpenAICompatibleClient,
     OpenAICompatibleConfig,
     TranslationIntegrityError,
@@ -199,3 +201,77 @@ def test_openai_compatible_deepseek_v4_payload_sends_thinking(monkeypatch) -> No
     assert captured["url"] == "https://api.deepseek.com/chat/completions"
     assert captured["json"]["model"] == "deepseek-v4-flash"  # type: ignore[index]
     assert captured["json"]["thinking"] == {"type": "disabled"}  # type: ignore[index]
+
+
+def test_ollama_sakura_format_uses_line_aligned_protocol(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    class FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"message": {"content": "早上好\n谢谢"}}
+
+    def fake_post(url, json=None, timeout=None):
+        captured["json"] = json
+        return FakeResponse()
+
+    monkeypatch.setattr("video_subtitle.infra.translation_clients.ensure_ollama_model", lambda *args: None)
+    monkeypatch.setattr("video_subtitle.infra.translation_clients.httpx.post", fake_post)
+    client = OllamaClient(
+        OllamaClientConfig(
+            model="sakura-test",
+            prompt_format="sakura",
+            temperature=0.3,
+            top_p=0.8,
+        )
+    )
+
+    response = client.translate_batch(TranslationRequest(texts=["おはよう", "ありがとう"]))
+
+    assert response.translations == ["早上好", "谢谢"]
+    payload = captured["json"]
+    assert payload["messages"][0]["content"].startswith("你是一个视觉小说翻译模型")  # type: ignore[index]
+    assert "1. おはよう" not in payload["messages"][1]["content"]  # type: ignore[index]
+    assert payload["options"] == {"temperature": 0.3, "num_predict": 360, "top_p": 0.8}  # type: ignore[index]
+
+
+def test_ollama_sakura_format_rejects_internal_blank_line(monkeypatch) -> None:
+    class FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"message": {"content": "早上好\n\n谢谢"}}
+
+    monkeypatch.setattr("video_subtitle.infra.translation_clients.ensure_ollama_model", lambda *args: None)
+    monkeypatch.setattr("video_subtitle.infra.translation_clients.httpx.post", lambda *args, **kwargs: FakeResponse())
+    client = OllamaClient(OllamaClientConfig(model="sakura-test", prompt_format="sakura"))
+
+    with pytest.raises(TranslationIntegrityError, match="数量不匹配"):
+        client.translate_batch(TranslationRequest(texts=["おはよう", "ありがとう"]))
+
+
+def test_ollama_think_switch_is_sent_at_top_level(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    class FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"message": {"content": "1. 早上好"}}
+
+    def fake_post(url, json=None, timeout=None):
+        captured["json"] = json
+        return FakeResponse()
+
+    monkeypatch.setattr("video_subtitle.infra.translation_clients.ensure_ollama_model", lambda *args: None)
+    monkeypatch.setattr("video_subtitle.infra.translation_clients.httpx.post", fake_post)
+    client = OllamaClient(OllamaClientConfig(model="qwen-test", think=False))
+
+    response = client.translate_batch(TranslationRequest(texts=["おはよう"]))
+
+    assert response.translations == ["早上好"]
+    assert captured["json"]["think"] is False  # type: ignore[index]

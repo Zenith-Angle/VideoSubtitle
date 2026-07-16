@@ -98,6 +98,10 @@ export interface LlmProfile {
   region?: string;
   thinking?: "enabled" | "disabled" | "";
   reasoning_effort?: "high" | "max" | "";
+  prompt_format?: "numbered" | "sakura" | "";
+  temperature?: number;
+  top_p?: number;
+  think?: boolean;
   timeout?: number;
   system_prompt?: string;
   enabled: boolean;

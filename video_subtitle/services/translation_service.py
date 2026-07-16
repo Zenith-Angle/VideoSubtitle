@@ -509,11 +509,19 @@ class TranslationService:
                 "compute_type",
                 "thinking",
                 "reasoning_effort",
+                "prompt_format",
+                "temperature",
+                "top_p",
+                "think",
             ):
                 value = getattr(cfg, attr, None)
                 if value not in (None, ""):
                     descriptor[attr] = value
-            system_prompt = str(getattr(cfg, "system_prompt", "") or "")
+            system_prompt = str(
+                getattr(item, "effective_system_prompt", None)
+                or getattr(cfg, "system_prompt", "")
+                or ""
+            )
             if system_prompt:
                 descriptor["system_prompt"] = system_prompt
                 prompts.append(system_prompt)
@@ -588,6 +596,10 @@ class TranslationService:
                             model=model_id or "qwen3:4b",
                             base_url=profile.get("base_url") or "http://127.0.0.1:11434",
                             system_prompt=profile.get("system_prompt") or OllamaClientConfig.system_prompt,
+                            prompt_format=profile.get("prompt_format") or "numbered",
+                            temperature=float(profile["temperature"]) if profile.get("temperature") is not None else 0.2,
+                            top_p=float(profile["top_p"]) if profile.get("top_p") is not None else None,
+                            think=profile.get("think") if isinstance(profile.get("think"), bool) else None,
                         )
                     )
                 )
