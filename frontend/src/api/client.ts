@@ -5,9 +5,12 @@ import type {
   ModelStatus,
   SubtitleTaskRequest,
   TaskRecord,
+  UploadRecord,
 } from "./types";
 
 const DEFAULT_BACKEND_URL = "http://127.0.0.1:18923";
+const SESSION_HEADER = "X-VideoSubtitle-Token";
+let sessionToken = "";
 
 export class ApiError extends Error {
   status?: number;
@@ -22,7 +25,7 @@ export class ApiError extends Error {
 export const defaultConfig: AppConfig = {
   backend_url: DEFAULT_BACKEND_URL,
   paths: {
-    model_dir: "C:\\CodeProgram\\Python\\VideoSubtitle\\models",
+    model_dir: "models",
     output_dir: "",
   },
   asr: {
@@ -46,6 +49,21 @@ export const defaultConfig: AppConfig = {
     context_after: 6,
     context_strategy: "partial",
     max_retries: 3,
+    subtitle_planning: {
+      enabled: true,
+      preprocess_enabled: true,
+      postprocess_enabled: true,
+      predictive_completion: true,
+      repair_threshold: 0.85,
+      completion_threshold: 0.92,
+      predictive_threshold: 0.97,
+      max_expansion_ratio: 2.5,
+      min_gap_ms: 20,
+      min_duration_ms: 500,
+      suspicious_short_duration_ms: 3000,
+      max_window_cues: 40,
+      merge_candidate_gap_cues: 6,
+    },
   },
   llm_profiles: [
     {
@@ -77,6 +95,27 @@ export const defaultConfig: AppConfig = {
 const jsonHeaders = { "Content-Type": "application/json" };
 const DEFAULT_ASR_PRESET = "large-v3-turbo";
 
+export function setSessionToken(token: string) {
+  sessionToken = token;
+}
+
+export function getSessionToken() {
+  return sessionToken;
+}
+
+export async function bootstrapSession(backendUrl = DEFAULT_BACKEND_URL): Promise<string> {
+  const response = await fetch(`${backendUrl}/api/session`);
+  if (!response.ok) {
+    throw new ApiError(`无法建立安全会话: ${response.status}`, response.status);
+  }
+  const payload = (await response.json()) as { token?: string };
+  if (!payload.token) {
+    throw new ApiError("后端未返回安全会话凭据");
+  }
+  setSessionToken(payload.token);
+  return payload.token;
+}
+
 function inferAsrPreset(asr?: Partial<AppConfig["asr"]>): string {
   if (asr?.preset || asr?.asr_preset) {
     return asr.preset || asr.asr_preset || DEFAULT_ASR_PRESET;
@@ -92,14 +131,32 @@ function inferAsrPreset(asr?: Partial<AppConfig["asr"]>): string {
   return DEFAULT_ASR_PRESET;
 }
 
-async function request<T>(path: string, init?: RequestInit, backendUrl = DEFAULT_BACKEND_URL): Promise<T> {
+async function authorizedFetch(path: string, init?: RequestInit, backendUrl = DEFAULT_BACKEND_URL, retried = false): Promise<Response> {
+  if (path !== "/api/health" && !sessionToken) {
+    await bootstrapSession(backendUrl);
+  }
   const response = await fetch(`${backendUrl}${path}`, {
     ...init,
     headers: {
-      ...jsonHeaders,
+      ...(sessionToken ? { [SESSION_HEADER]: sessionToken } : {}),
       ...(init?.headers ?? {}),
     },
   });
+
+  if (response.status === 401 && !retried) {
+    sessionToken = "";
+    await bootstrapSession(backendUrl);
+    return authorizedFetch(path, init, backendUrl, true);
+  }
+
+  return response;
+}
+
+async function request<T>(path: string, init?: RequestInit, backendUrl = DEFAULT_BACKEND_URL): Promise<T> {
+  const response = await authorizedFetch(path, {
+    ...init,
+    headers: { ...jsonHeaders, ...(init?.headers ?? {}) },
+  }, backendUrl);
 
   if (!response.ok) {
     const text = await response.text().catch(() => "");
@@ -111,6 +168,19 @@ async function request<T>(path: string, init?: RequestInit, backendUrl = DEFAULT
   }
 
   return (await response.json()) as T;
+}
+
+function responseFilename(response: Response, fallback: string): string {
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const encoded = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded);
+    } catch {
+      return fallback;
+    }
+  }
+  return disposition.match(/filename="?([^";]+)"?/i)?.[1] ?? fallback;
 }
 
 export function wsUrl(path: string, backendUrl = DEFAULT_BACKEND_URL): string {
@@ -131,6 +201,33 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }, backendUrl);
+  },
+  async uploadFile(file: File, backendUrl?: string) {
+    const response = await authorizedFetch("/api/uploads", {
+      method: "POST",
+      headers: { "X-VideoSubtitle-Filename": encodeURIComponent(file.name) },
+      body: file,
+    }, backendUrl);
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      throw new ApiError(text || `上传失败: ${response.status}`, response.status);
+    }
+    return (await response.json()) as UploadRecord;
+  },
+  async downloadArtifact(taskId: string, kind: "original" | "translated", backendUrl?: string) {
+    const response = await authorizedFetch(
+      `/api/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(kind)}`,
+      undefined,
+      backendUrl,
+    );
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      throw new ApiError(text || `下载失败: ${response.status}`, response.status);
+    }
+    return {
+      blob: await response.blob(),
+      filename: responseFilename(response, `${kind}.srt`),
+    };
   },
   pauseTask(taskId: string, backendUrl?: string) {
     return request<TaskRecord>(`/api/tasks/${encodeURIComponent(taskId)}/pause`, { method: "POST" }, backendUrl);
@@ -204,6 +301,8 @@ export function normalizeTask(record: Partial<TaskRecord>): TaskRecord {
           : 0;
   return {
     id: String(record.id ?? (record as { task_id?: string }).task_id ?? crypto.randomUUID()),
+    name: record.name ?? (record as { file_path?: string }).file_path?.split(/[\\/]/).pop(),
+    input_path: record.input_path ?? (record as { file_path?: string }).file_path,
     status: record.status ?? "queued",
     ...record,
     progress: progressValue,

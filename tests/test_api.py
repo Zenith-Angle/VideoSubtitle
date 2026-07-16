@@ -6,8 +6,15 @@ from fastapi.testclient import TestClient
 from video_subtitle.api.routes.config import from_frontend_config, to_frontend_config
 
 
+def authenticated_client(app) -> TestClient:
+    return TestClient(
+        app,
+        headers={"X-VideoSubtitle-Token": app.state.session_security.token},
+    )
+
+
 def test_health_config_and_models(app) -> None:
-    client = TestClient(app)
+    client = authenticated_client(app)
     health = client.get("/api/health").json()
     assert health["status"] == "online"
     assert health["legacy_status"] == "ok"
@@ -21,18 +28,90 @@ def test_health_config_and_models(app) -> None:
     assert not any(item["key"] in {"large-v3", "medium", "small", "base", "tiny"} for item in models)
 
 
+def test_browser_upload_preserves_safe_original_filename(app) -> None:
+    import video_subtitle.api.routes.tasks as tasks_route
+
+    client = authenticated_client(app)
+    response = client.post(
+        "/api/uploads",
+        content=b"1\n00:00:00,000 --> 00:00:01,000\nhello\n",
+        headers={"X-VideoSubtitle-Filename": "demo%20movie_JP.srt"},
+    )
+
+    assert response.status_code == 200
+    record = response.json()
+    resolved = tasks_route.get_state().uploads.resolve(record["upload_id"])
+    assert resolved is not None
+    payload, metadata = resolved
+    assert payload.name == "demo movie_JP.srt"
+    assert payload.parent.name == "source"
+    assert metadata["original_name"] == "demo movie_JP.srt"
+
+
+def test_uploaded_task_has_single_owner_and_downloadable_artifacts(app, monkeypatch) -> None:
+    from video_subtitle.domain.models import TaskResult
+    from video_subtitle.services.task_service import TaskService
+    import video_subtitle.api.routes.tasks as tasks_route
+
+    def fake_run_subtitle(self, subtitle_path, source_lang, glossary, callbacks):
+        assert subtitle_path.name == "scene_JP.srt"
+        assert self.output_dir is not None
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        original = self.output_dir / "scene_jp.srt"
+        translated = self.output_dir / "scene.srt"
+        original.write_text("original", encoding="utf-8")
+        translated.write_text("translated", encoding="utf-8")
+        return TaskResult(original, translated, "ja", 1, 0.01)
+
+    monkeypatch.setattr(TaskService, "run_subtitle", fake_run_subtitle)
+    client = authenticated_client(app)
+    upload = client.post(
+        "/api/uploads",
+        content=b"subtitle",
+        headers={"X-VideoSubtitle-Filename": "scene_JP.srt"},
+    ).json()
+
+    created = client.post("/api/tasks", json={"upload_id": upload["upload_id"], "kind": "subtitle"})
+    assert created.status_code == 200
+    task_id = created.json()["id"]
+    task = tasks_route.get_state().tasks.get(task_id)
+    assert task is not None and task.thread is not None
+    task.thread.join(timeout=2)
+
+    metadata = tasks_route.get_state().uploads.metadata(upload["upload_id"])
+    assert metadata is not None
+    assert metadata["status"] == "finished"
+    assert metadata["task_id"] == task_id
+    snapshot = client.get(f"/api/tasks/{task_id}").json()
+    assert {item["kind"] for item in snapshot["artifacts"]} == {"original", "translated"}
+    downloaded = client.get(f"/api/tasks/{task_id}/artifacts/translated")
+    assert downloaded.status_code == 200
+    assert downloaded.content == b"translated"
+    assert client.post("/api/tasks", json={"upload_id": upload["upload_id"], "kind": "subtitle"}).status_code == 404
+
+
 def test_config_chain_api(app) -> None:
-    client = TestClient(app)
+    client = authenticated_client(app)
     response = client.put("/api/config/llm/chain", json={"chain": ["deepseek_flash", "local_ct2_nllb"]})
     assert response.status_code == 200
     assert client.get("/api/config/llm/chain").json()["chain"] == ["deepseek_flash", "local_ct2_nllb"]
+
+
+def test_profile_connection_check_does_not_claim_network_success(app) -> None:
+    client = authenticated_client(app)
+
+    response = client.post("/api/config/llm/profiles/deepseek_flash/test")
+
+    assert response.status_code == 200
+    assert response.json()["ok"] is False
+    assert response.json()["validation"] == "format_only"
 
 
 def test_clear_logs_truncates_backend_logs(app, config_manager) -> None:
     log_file = config_manager.paths.logs_dir() / "backend.log"
     log_file.write_text("2026-05-13 10:00:00 [INFO] demo: hello\n", encoding="utf-8")
 
-    client = TestClient(app)
+    client = authenticated_client(app)
     response = client.delete("/api/logs")
 
     assert response.status_code == 200
@@ -104,6 +183,27 @@ def test_frontend_config_merges_primary_and_fallback_chain() -> None:
     assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["thinking"] == "disabled"
 
 
+def test_frontend_config_preserves_subtitle_planning_options() -> None:
+    frontend_cfg = {
+        "translation": {
+            "primary_profile": "deepseek_flash",
+            "fallback_chain": [],
+            "subtitle_planning": {
+                "enabled": True,
+                "preprocess_enabled": True,
+                "postprocess_enabled": True,
+                "predictive_completion": False,
+                "predictive_threshold": 0.99,
+            },
+        }
+    }
+
+    backend_cfg = from_frontend_config(frontend_cfg)
+
+    assert backend_cfg["translation"]["subtitle_planning"]["predictive_completion"] is False
+    assert backend_cfg["translation"]["subtitle_planning"]["predictive_threshold"] == 0.99
+
+
 def test_frontend_config_maps_asr_preset_to_compatible_fields() -> None:
     backend_cfg = from_frontend_config({"asr": {"preset": "sensevoice-optimized"}})
 
@@ -138,7 +238,7 @@ def test_create_task_infers_subtitle_kind(app, tmp_path, monkeypatch) -> None:
     import video_subtitle.api.routes.tasks as tasks_route
 
     monkeypatch.setattr(tasks_route.get_state().tasks, "create", fake_create)
-    client = TestClient(app)
+    client = authenticated_client(app)
     response = client.post("/api/tasks", json={"input_path": str(subtitle), "kind": "video"})
 
     assert response.status_code == 200
@@ -173,7 +273,7 @@ def test_create_task_infers_audio_kind(app, tmp_path, monkeypatch) -> None:
     import video_subtitle.api.routes.tasks as tasks_route
 
     monkeypatch.setattr(tasks_route.get_state().tasks, "create", fake_create)
-    client = TestClient(app)
+    client = authenticated_client(app)
     response = client.post(
         "/api/tasks",
         json={
@@ -207,7 +307,7 @@ def test_create_task_infers_batch_for_directory(app, tmp_path, monkeypatch) -> N
     import video_subtitle.api.routes.tasks as tasks_route
 
     monkeypatch.setattr(tasks_route.get_state().batches, "create", fake_batch_create)
-    client = TestClient(app)
+    client = authenticated_client(app)
     response = client.post("/api/tasks", json={"input_path": str(tmp_path), "kind": "video"})
 
     assert response.status_code == 200
@@ -240,7 +340,7 @@ def test_create_task_passes_asr_preset_to_registry(app, tmp_path, monkeypatch) -
     import video_subtitle.api.routes.tasks as tasks_route
 
     monkeypatch.setattr(tasks_route.get_state().tasks, "create", fake_create)
-    client = TestClient(app)
+    client = authenticated_client(app)
     response = client.post(
         "/api/tasks",
         json={

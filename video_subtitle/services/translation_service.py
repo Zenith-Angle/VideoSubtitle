@@ -11,6 +11,7 @@ from pathlib import Path
 from video_subtitle.config.manager import ConfigManager
 from video_subtitle.domain.interfaces import TaskCallbacks
 from video_subtitle.domain.models import SubtitleSegment
+from video_subtitle.infra.errors import TranslationInterrupted
 from video_subtitle.infra.models import TranslationOptions as InfraTranslationOptions
 from video_subtitle.infra.models import TranslationRequest
 from video_subtitle.infra.translation_clients import (
@@ -28,16 +29,17 @@ from video_subtitle.infra.translation_clients import (
     OpenAICompatibleClient,
     OpenAICompatibleConfig,
 )
-from video_subtitle.services.cache_service import CheckpointStore, TranslationCache
+from video_subtitle.services.cache_service import (
+    CheckpointStore,
+    TranslationCache,
+    canonical_translation_identity,
+    identity_namespace,
+)
 
 
 TRANSLATION_STRATEGY_VERSION = "film-v2-batch512"
 KANA_RE = re.compile(r"[\u3040-\u30ff]")
 HAN_RE = re.compile(r"[\u3400-\u9fff]")
-
-
-class TranslationInterrupted(RuntimeError):
-    pass
 
 
 @dataclass(slots=True)
@@ -56,6 +58,9 @@ class TranslationService:
         self.config = config
         self.cache = TranslationCache(config.cache_dir())
         self.checkpoints = CheckpointStore(config.cache_dir())
+        self.selected_model: str | None = None
+        self.last_provider: str | None = None
+        self.last_model: str | None = None
 
     def translate(
         self,
@@ -67,7 +72,15 @@ class TranslationService:
     ) -> dict[int, str]:
         options = self._options()
         client = self._create_translation_client()
-        client_model = self._client_model(client, options, segments)
+        target_language = self._target_language()
+        client_model = self._client_model(
+            client,
+            options,
+            segments,
+            source_lang=source_lang,
+            target_language=target_language,
+            glossary=glossary,
+        )
         translations = self.checkpoints.load(source_path, namespace=client_model)
         total = len(segments)
         valid_ids = {segment.index for segment in segments}
@@ -80,7 +93,7 @@ class TranslationService:
             cache_key = self.cache.key(
                 segment.text,
                 source_lang,
-                "zh",
+                target_language,
                 glossary,
                 client_model,
             )
@@ -103,7 +116,7 @@ class TranslationService:
             for batch in batches:
                 self._pause_gate(callbacks)
                 result = self._translate_batch_with_retry(
-                    client, batch, segments, glossary, options, callbacks, source_lang
+                    client, batch, segments, glossary, options, callbacks, source_lang, target_language
                 )
                 self._commit_batch(
                     source_path,
@@ -115,6 +128,7 @@ class TranslationService:
                     client_model,
                     callbacks,
                     total,
+                    target_language=target_language,
                 )
         else:
             with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
@@ -128,6 +142,7 @@ class TranslationService:
                         options,
                         callbacks,
                         source_lang,
+                        target_language,
                     ): batch
                     for batch in batches
                 }
@@ -144,6 +159,7 @@ class TranslationService:
                         client_model,
                         callbacks,
                         total,
+                        target_language=target_language,
                     )
 
         missing_ids = [segment.index for segment in segments if segment.index not in translations]
@@ -159,8 +175,33 @@ class TranslationService:
             client,
             client_model,
             callbacks,
+            target_language,
         )
         return translations
+
+    def selected_profile_model(self) -> str | None:
+        """Return the configured task-selected profile model, not a fallback winner."""
+
+        cfg = self.config.get()
+        llm = cfg.get("llm", {}) or {}
+        profiles = llm.get("profiles", {}) or {}
+        translation = cfg.get("translation", {}) or {}
+        profile_name = translation.get("translation_profile") or translation.get("primary_profile")
+        chain = list(llm.get("fallback_chain", []) or [])
+        candidates = [profile_name, *chain]
+        for name in candidates:
+            if not name:
+                continue
+            profile = profiles.get(name, {}) or {}
+            model = profile.get("model_id") or profile.get("model") or name
+            if model:
+                return str(model)
+        return None
+
+    def _target_language(self) -> str:
+        """读取任务级目标语言，未配置时保持现有简体中文默认值。"""
+
+        return str(self.config.get().get("translation", {}).get("target_language", "zh") or "zh")
 
     def _options(self) -> TranslationOptions:
         cfg = self.config.get().get("translation", {})
@@ -225,6 +266,7 @@ class TranslationService:
         options: TranslationOptions,
         callbacks: TaskCallbacks,
         source_lang: str,
+        target_language: str = "zh",
     ) -> dict[int, str]:
         self._pause_gate(callbacks)
         if not batch:
@@ -236,7 +278,7 @@ class TranslationService:
                     ids=[str(segment.index) for segment in batch],
                     options=InfraTranslationOptions(
                         source_language=source_lang,
-                        target_language="zh",
+                        target_language=target_language,
                         timeout_seconds=float(self.config.get().get("llm", {}).get("timeout", 60)),
                         batch_size=options.batch_size,
                         extra={
@@ -264,10 +306,10 @@ class TranslationService:
             )
             midpoint = len(batch) // 2
             left = self._translate_batch_with_retry(
-                client, batch[:midpoint], all_segments, glossary, child_options, callbacks, source_lang
+                client, batch[:midpoint], all_segments, glossary, child_options, callbacks, source_lang, target_language
             )
             right = self._translate_batch_with_retry(
-                client, batch[midpoint:], all_segments, glossary, child_options, callbacks, source_lang
+                client, batch[midpoint:], all_segments, glossary, child_options, callbacks, source_lang, target_language
             )
             return {**left, **right}
 
@@ -291,16 +333,23 @@ class TranslationService:
         batch: list[SubtitleSegment],
         raw,
     ) -> dict[int, str]:
-        items = list(raw.translations)
+        raw_items = getattr(raw, "translations", None)
+        if raw_items is None or isinstance(raw_items, (str, bytes, bytearray)):
+            raise ValueError("翻译结果结构无效")
+        try:
+            items = list(raw_items)
+        except TypeError as exc:
+            raise ValueError("翻译结果结构无效") from exc
         if len(items) != len(batch):
             raise ValueError(f"翻译条数不一致: 期望 {len(batch)}，实际 {len(items)}")
         result: dict[int, str] = {}
         for segment, item in zip(batch, items):
             expected_id = segment.index
-            text = str(item or "").strip()
+            if not isinstance(item, str):
+                raise ValueError(f"字幕 {expected_id} 译文类型无效")
+            text = item.strip()
             if not text:
-                # 在线模型偶发单条空译文时，不让整片任务失败；回填原文并在最终残留假名统计中暴露风险。
-                text = segment.text.strip() or "[空译文]"
+                raise ValueError(f"字幕 {expected_id} 译文为空")
             # Markdown 列表常是模型格式污染；但字幕对白允许前导 '- '。
             if re.search(r"(?m)^\s*(?:[*+]\s+|\d+\.\s+)", text):
                 raise ValueError(f"字幕 {expected_id} 疑似返回 Markdown 列表")
@@ -323,6 +372,7 @@ class TranslationService:
         client: FallbackTranslationClient,
         client_model: str,
         callbacks: TaskCallbacks,
+        target_language: str = "zh",
     ) -> dict[int, str]:
         """当中文字幕大面积残留日文假名时，逐条请求 LLM 做中文化修复。
 
@@ -364,7 +414,7 @@ class TranslationService:
                     ids=[str(segment.index) for segment in batch],
                     options=InfraTranslationOptions(
                         source_language=source_lang,
-                        target_language="zh",
+                        target_language=target_language,
                         timeout_seconds=float(self.config.get().get("llm", {}).get("timeout", 60)),
                         batch_size=len(batch),
                         extra={
@@ -396,8 +446,8 @@ class TranslationService:
         for segment in segments:
             if segment.index not in repaired:
                 continue
-            cache_key = self.cache.key(segment.text, source_lang, "zh", glossary, client_model)
-            self.cache.set(cache_key, segment.text, repaired[segment.index], source_lang, "zh", client_model)
+            cache_key = self.cache.key(segment.text, source_lang, target_language, glossary, client_model)
+            self.cache.set(cache_key, segment.text, repaired[segment.index], source_lang, target_language, client_model)
         self.checkpoints.save(source_path, translations, namespace=client_model)
         callbacks.on_batch_complete(repaired)
         return translations
@@ -413,25 +463,63 @@ class TranslationService:
         client: FallbackTranslationClient,
         options: TranslationOptions,
         segments: list[SubtitleSegment],
+        *,
+        source_lang: str = "auto",
+        target_language: str = "zh",
+        glossary: dict[str, str] | None = None,
     ) -> str:
-        names: list[str] = []
+        provider_chain: list[dict[str, object]] = []
+        prompts: list[str] = []
+        endpoints: list[str] = []
+        models: list[str] = []
         for item in client.clients:
             cfg = getattr(item, "config", None)
-            names.append(
-                str(
-                    getattr(cfg, "model", None)
-                    or getattr(cfg, "model_name", None)
-                    or item.name
-                )
-            )
+            descriptor: dict[str, object] = {"provider": item.name}
+            for attr in (
+                "model",
+                "model_name",
+                "base_url",
+                "endpoint",
+                "tokenizer_name",
+                "device",
+                "compute_type",
+                "thinking",
+                "reasoning_effort",
+            ):
+                value = getattr(cfg, attr, None)
+                if value not in (None, ""):
+                    descriptor[attr] = value
+            system_prompt = str(getattr(cfg, "system_prompt", "") or "")
+            if system_prompt:
+                descriptor["system_prompt"] = system_prompt
+                prompts.append(system_prompt)
+            endpoint = str(getattr(cfg, "endpoint", None) or getattr(cfg, "base_url", None) or "")
+            if endpoint:
+                endpoints.append(endpoint)
+            model_name = str(getattr(cfg, "model", None) or getattr(cfg, "model_name", None) or item.name)
+            models.append(model_name)
+            provider_chain.append(descriptor)
         signature = self._segment_signature(segments)
-        return (
-            f"{TRANSLATION_STRATEGY_VERSION}|"
-            f"batch={options.batch_size}|chars={options.max_batch_chars}|"
-            f"ctx={options.context_strategy}:{options.context_before}:{options.context_after}|"
-            f"segments={signature}|"
-            + "|".join(names)
+        style = str(self.config.get().get("translation", {}).get("style", "natural_subtitle"))
+        strategy = (
+            f"{TRANSLATION_STRATEGY_VERSION}|batch={options.batch_size}|"
+            f"chars={options.max_batch_chars}|ctx={options.context_strategy}:"
+            f"{options.context_before}:{options.context_after}"
         )
+        identity = canonical_translation_identity(
+            source_signature=signature,
+            source_lang=source_lang,
+            target_lang=target_language,
+            glossary=glossary,
+            prompt=json.dumps(prompts, ensure_ascii=False, separators=(",", ":")),
+            style=style,
+            provider_chain=provider_chain,
+            endpoint=json.dumps(endpoints, ensure_ascii=False, separators=(",", ":")),
+            model=json.dumps(models, ensure_ascii=False, separators=(",", ":")),
+            strategy=strategy,
+        )
+        # 保留 segments= 可读标记，便于旧诊断工具识别；真正的 namespace 是规范 JSON 身份。
+        return f"{TRANSLATION_STRATEGY_VERSION}|segments={signature}|identity={identity_namespace(identity)}"
 
     def _segment_signature(self, segments: list[SubtitleSegment]) -> str:
         """把 checkpoint 绑定到本次 ASR 切分，避免不同模型共用同一视频路径时串档。"""
@@ -453,6 +541,7 @@ class TranslationService:
         profiles = cfg.get("llm", {}).get("profiles", {})
         chain = cfg.get("llm", {}).get("fallback_chain", [])
         clients = []
+        self.selected_model = self.selected_profile_model()
         for name in chain:
             profile = profiles.get(name)
             if not profile:
@@ -494,7 +583,10 @@ class TranslationService:
             elif provider == "google":
                 clients.append(
                     GoogleTranslateClient(
-                        GoogleTranslateConfig(api_key=profile.get("api_key") or "")
+                        GoogleTranslateConfig(
+                            api_key=profile.get("api_key") or "",
+                            endpoint=profile.get("endpoint") or GoogleTranslateConfig.endpoint,
+                        )
                     )
                 )
             elif provider == "microsoft":
@@ -503,11 +595,19 @@ class TranslationService:
                         MicrosoftTranslateConfig(
                             api_key=profile.get("api_key") or "",
                             region=profile.get("region") or "",
+                            endpoint=profile.get("endpoint") or MicrosoftTranslateConfig.endpoint,
                         )
                     )
                 )
             elif provider in {"mymemory", "mymemory_public"}:
-                clients.append(MyMemoryClient(MyMemoryConfig()))
+                clients.append(
+                    MyMemoryClient(
+                        MyMemoryConfig(
+                            endpoint=profile.get("endpoint") or MyMemoryConfig.endpoint,
+                            email=profile.get("email"),
+                        )
+                    )
+                )
         if not clients:
             raise RuntimeError("没有可用的翻译 provider，请检查 fallback_chain 和 profiles。")
         return FallbackTranslationClient(clients)
@@ -523,14 +623,15 @@ class TranslationService:
         model: str,
         callbacks: TaskCallbacks,
         total: int,
+        target_language: str = "zh",
     ) -> None:
         translations.update(result)
         for segment in batch:
             zh = result.get(segment.index)
             if not zh:
                 continue
-            cache_key = self.cache.key(segment.text, source_lang, "zh", glossary, model)
-            self.cache.set(cache_key, segment.text, zh, source_lang, "zh", model)
+            cache_key = self.cache.key(segment.text, source_lang, target_language, glossary, model)
+            self.cache.set(cache_key, segment.text, zh, source_lang, target_language, model)
         self.checkpoints.save(source_path, translations, namespace=model)
         callbacks.on_batch_complete(result)
         callbacks.on_progress(

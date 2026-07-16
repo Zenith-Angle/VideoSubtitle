@@ -5,23 +5,27 @@ import asyncio
 from fastapi import WebSocket
 
 from video_subtitle.api.deps import get_state
+from video_subtitle.api.security import authenticate_websocket
 from video_subtitle.utils.log_reader import parse_log_line
 
 
 async def stream_task_messages(websocket: WebSocket, task) -> None:
-    await websocket.accept()
+    if not await authenticate_websocket(websocket):
+        return
     cursor = 0
     while True:
-        while cursor < len(task.messages):
-            await websocket.send_json(task.messages[cursor])
-            cursor += 1
-        if task.progress.status.value in {"finished", "failed", "cancelled"} and cursor >= len(task.messages):
+        messages = task.messages_since(cursor) if hasattr(task, "messages_since") else task.messages[cursor:]
+        for message in messages:
+            await websocket.send_json(message)
+            cursor = int(message.get("sequence", cursor + 1))
+        if task.progress.status.value in {"finished", "failed", "cancelled"} and not messages:
             break
         await asyncio.sleep(0.25)
 
 
 async def stream_log_messages(websocket: WebSocket) -> None:
-    await websocket.accept()
+    if not await authenticate_websocket(websocket):
+        return
     log_file = get_state().config.paths.logs_dir() / "backend.log"
     cursor = log_file.stat().st_size if log_file.exists() else 0
     while True:

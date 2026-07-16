@@ -7,5 +7,5 @@ $pythonExe = Join-Path $embedded "python.exe"
 if (Test-Path $pythonExe) {
     & $pythonExe -m video_subtitle.main @args
 } else {
-    & "python" -m video_subtitle.main @args
+    & "C:\Python314\python.exe" -m video_subtitle.main @args
 }

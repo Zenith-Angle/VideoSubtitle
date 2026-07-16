@@ -3,5 +3,13 @@
   "identifier": "default",
   "description": "VideoSubtitle 默认桌面能力",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:default", "dialog:allow-open"]
+  "permissions": [
+    "core:default",
+    "core:window:allow-close",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-start-dragging",
+    "dialog:default",
+    "dialog:allow-open"
+  ]
 }

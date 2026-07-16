@@ -16,6 +16,11 @@ class SubtitleSegment:
     text: str
     language: str = "auto"
     translation: str = ""
+    source_ids: tuple[int, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.source_ids:
+            self.source_ids = (self.index,)
 
     def as_translation_item(self) -> dict[str, Any]:
         return {"id": self.index, "text": self.text}
@@ -55,3 +60,7 @@ class TaskResult:
     language: str
     segment_count: int
     elapsed: float
+    warnings: list[str] = field(default_factory=list)
+    processing_summary: dict[str, Any] = field(default_factory=dict)
+    selected_asr_model: str | None = None
+    selected_translation_model: str | None = None

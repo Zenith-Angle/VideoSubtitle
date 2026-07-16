@@ -53,11 +53,27 @@
     "batch_file_concurrency": 2,
     "context_strategy": "partial",
     "auto_performance": true,
-    "primary_profile": "deepseek_flash"
+    "primary_profile": "deepseek_flash",
+    "subtitle_planning": {
+      "enabled": true,
+      "preprocess_enabled": true,
+      "postprocess_enabled": true,
+      "predictive_completion": true,
+      "repair_threshold": 0.85,
+      "completion_threshold": 0.92,
+      "predictive_threshold": 0.97,
+      "max_expansion_ratio": 2.5,
+      "min_gap_ms": 20,
+      "min_duration_ms": 500,
+      "suspicious_short_duration_ms": 3000,
+      "long_text_chars": 32,
+      "max_window_cues": 40,
+      "merge_candidate_gap_cues": 6
+    }
   },
   "paths": {
     "ffmpeg_path": "",
-    "model_dir": "C:\\CodeProgram\\Python\\VideoSubtitle\\models",
+    "model_dir": "models",
     "cache_dir": "",
     "keep_temp_audio": false
   }

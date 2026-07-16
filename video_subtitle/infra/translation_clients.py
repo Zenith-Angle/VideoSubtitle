@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+import re
 from typing import Any, Callable
 
 import httpx
@@ -38,6 +40,35 @@ def _check_interrupt(check_interrupt: InterruptChecker | None) -> None:
 def _ensure_non_empty(texts: list[str]) -> None:
     if not texts:
         raise ProviderError("翻译请求为空")
+
+
+class TranslationIntegrityError(ProviderError):
+    """provider 返回了无法与请求逐条对应的结果。
+
+    这是 ``FallbackTranslationClient`` 可识别的 retryable provider error；
+    它与网络不可用一样会触发下一个 provider，但不会伪造缺失译文。
+    """
+
+
+def _validate_positional_translations(
+    items: Sequence[Any] | None,
+    expected_count: int,
+    provider: str,
+) -> list[str]:
+    """严格校验按输入位置返回的 provider 结果。"""
+
+    if items is None or isinstance(items, (str, bytes, bytearray)):
+        raise TranslationIntegrityError(f"{provider} 返回结构无效")
+    if len(items) != expected_count:
+        raise TranslationIntegrityError(
+            f"{provider} 返回数量不匹配：期望 {expected_count}，实际 {len(items)}"
+        )
+    normalized: list[str] = []
+    for index, item in enumerate(items, start=1):
+        if not isinstance(item, str) or not item.strip():
+            raise TranslationIntegrityError(f"{provider} 第 {index} 条译文为空")
+        normalized.append(item.strip())
+    return normalized
 
 
 @dataclass(frozen=True)
@@ -108,12 +139,17 @@ class LocalCTranslate2Client(TranslationClient):
             beam_size=self.config.beam_size,
             max_decoding_length=self.config.max_decoding_length,
         )
+        if len(results) != len(request.texts):
+            raise TranslationIntegrityError(
+                f"{self.name} 返回数量不匹配：期望 {len(request.texts)}，实际 {len(results)}"
+            )
         translations: list[str] = []
-        for result in results:
+        for result_index, result in enumerate(results):
             tokens = result.hypotheses[0] if result.hypotheses else []
-            if target_prefix and tokens and tokens[0] == target_prefix[0][0]:
+            if target_prefix and tokens and tokens[0] == target_prefix[result_index][0]:
                 tokens = tokens[1:]
             translations.append(tokenizer.decode(tokenizer.convert_tokens_to_ids(tokens), skip_special_tokens=True).strip())
+        translations = _validate_positional_translations(translations, len(request.texts), self.name)
         return TranslationResponse(translations=translations, provider=self.name, model=str(model_path))
 
 
@@ -209,9 +245,11 @@ class OllamaClient(TranslationClient):
             response.raise_for_status()
         except httpx.HTTPError as exc:
             raise ProviderUnavailableError(f"Ollama 请求失败：{exc}") from exc
-        content = response.json().get("message", {}).get("content", "")
-        translations = _parse_numbered_response(content, len(request.texts))
-        return TranslationResponse(translations=translations, provider=self.name, model=self.config.model, raw=response.json())
+        data = response.json()
+        message = data.get("message") if isinstance(data, dict) else None
+        content = message.get("content", "") if isinstance(message, dict) else ""
+        translations = _parse_numbered_response(content, len(request.texts), provider=self.name)
+        return TranslationResponse(translations=translations, provider=self.name, model=self.config.model, raw=data)
 
 
 @dataclass(frozen=True)
@@ -266,16 +304,20 @@ class OpenAICompatibleClient(TranslationClient):
         except httpx.HTTPError as exc:
             raise ProviderUnavailableError(f"openai_compatible 请求失败：{exc}") from exc
         data = response.json()
-        content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+        choices = data.get("choices") if isinstance(data, dict) else None
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise TranslationIntegrityError(f"{self.name} 返回缺少 choices")
+        choice = choices[0]
+        message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+        content = message.get("content", "")
 
         # 检查是否因 max_tokens 不足被截断
-        finish_reason = data.get("choices", [{}])[0].get("finish_reason", "")
-        translations = _parse_numbered_response(content, len(request.texts))
-        if finish_reason == "length" and len(translations) < len(request.texts):
+        finish_reason = choice.get("finish_reason", "")
+        translations = _parse_numbered_response(content, len(request.texts), provider=self.name)
+        if finish_reason == "length":
             raise ProviderError(
                 f"DeepSeek 输出被截断（finish_reason=length），"
-                f"期望 {len(request.texts)} 条，实际 {len(translations)} 条，"
-                f"建议减小 batch_size"
+                f"期望 {len(request.texts)} 条，建议减小 batch_size"
             )
 
         return TranslationResponse(
@@ -317,8 +359,14 @@ class GoogleTranslateClient(TranslationClient):
         except httpx.HTTPError as exc:
             raise ProviderUnavailableError(f"Google Translate 请求失败：{exc}") from exc
         data = response.json()
-        translations = [item.get("translatedText", "") for item in data.get("data", {}).get("translations", [])]
-        return TranslationResponse(translations=_align_count(translations, len(request.texts)), provider=self.name, raw=data)
+        data_payload = data.get("data") if isinstance(data, dict) else None
+        raw_items = data_payload.get("translations", []) if isinstance(data_payload, dict) else []
+        translations = [
+            item.get("translatedText", "") if isinstance(item, dict) else ""
+            for item in raw_items
+        ]
+        translations = _validate_positional_translations(translations, len(request.texts), self.name)
+        return TranslationResponse(translations=translations, provider=self.name, raw=data)
 
 
 @dataclass(frozen=True)
@@ -359,8 +407,13 @@ class MicrosoftTranslateClient(TranslationClient):
         except httpx.HTTPError as exc:
             raise ProviderUnavailableError(f"Microsoft Translator 请求失败：{exc}") from exc
         data = response.json()
-        translations = [item.get("translations", [{}])[0].get("text", "") for item in data]
-        return TranslationResponse(translations=_align_count(translations, len(request.texts)), provider=self.name, raw=data)
+        translations: list[str] = []
+        for item in data if isinstance(data, list) else []:
+            entries = item.get("translations") if isinstance(item, dict) else None
+            first = entries[0] if isinstance(entries, list) and entries else None
+            translations.append(first.get("text", "") if isinstance(first, dict) else "")
+        translations = _validate_positional_translations(translations, len(request.texts), self.name)
+        return TranslationResponse(translations=translations, provider=self.name, raw=data)
 
 
 @dataclass(frozen=True)
@@ -393,8 +446,14 @@ class MyMemoryClient(TranslationClient):
                 raise ProviderUnavailableError(f"MyMemory 请求失败：{exc}") from exc
             data = response.json()
             raw.append(data)
-            translations.append(data.get("responseData", {}).get("translatedText", ""))
-        return TranslationResponse(translations=_align_count(translations, len(request.texts)), provider=self.name, raw=raw)
+            response_data = data.get("responseData") if isinstance(data, dict) else None
+            translations.append(
+                response_data.get("translatedText", "")
+                if isinstance(response_data, dict)
+                else ""
+            )
+        translations = _validate_positional_translations(translations, len(request.texts), self.name)
+        return TranslationResponse(translations=translations, provider=self.name, raw=raw)
 
 
 @dataclass(frozen=True)
@@ -420,13 +479,14 @@ class FallbackTranslationClient(TranslationClient):
             _check_interrupt(check_interrupt)
             try:
                 response = client.translate_batch(request, check_interrupt=check_interrupt)
-                if len(response.translations) != len(request.texts):
-                    raise ProviderError(
-                        f"{client.name} 返回数量不匹配：期望 {len(request.texts)}，实际 {len(response.translations)}"
-                    )
+                translations = _validate_positional_translations(
+                    getattr(response, "translations", None),
+                    len(request.texts),
+                    client.name,
+                )
                 self.last_attempts.append(FallbackAttempt(provider=client.name, ok=True))
                 return TranslationResponse(
-                    translations=response.translations,
+                    translations=translations,
                     provider=client.name,
                     model=response.model,
                     raw={"attempts": [item.__dict__ for item in self.last_attempts], "response": response.raw},
@@ -434,10 +494,23 @@ class FallbackTranslationClient(TranslationClient):
             except TranslationInterrupted:
                 raise
             except ProviderError as exc:
-                message = f"{client.name}: {exc}"
+                safe_error = _redact_provider_error(str(exc))
+                message = f"{client.name}: {safe_error}"
                 errors.append(message)
-                self.last_attempts.append(FallbackAttempt(provider=client.name, ok=False, error=str(exc)))
+                self.last_attempts.append(FallbackAttempt(provider=client.name, ok=False, error=safe_error))
         raise ProviderError("所有翻译 fallback 均失败：" + "；".join(errors))
+
+
+def _redact_provider_error(message: str) -> str:
+    """保留可操作错误摘要，同时避免把凭据带入 fallback 日志。"""
+
+    redacted = re.sub(
+        r"(?i)(api[-_ ]?key|authorization|bearer|token|secret|password)\s*[:=]\s*[^\s,;]+",
+        r"\1=<redacted>",
+        message,
+    )
+    redacted = re.sub(r"\bsk-[A-Za-z0-9_-]{8,}\b", "<redacted>", redacted)
+    return redacted[:500]
 
 
 def _format_numbered_prompt(texts: list[str], options: TranslationOptions) -> str:
@@ -521,27 +594,63 @@ def _lang_display_name(code: str) -> str:
     return mapping.get(code.lower(), code)
 
 
-def _parse_numbered_response(content: str, expected_count: int) -> list[str]:
-    lines = [line.strip() for line in content.splitlines() if line.strip()]
+def _parse_numbered_response(
+    content: str,
+    expected_count: int,
+    *,
+    provider: str = "llm",
+) -> list[str]:
+    """解析并严格校验编号型 LLM 响应。
+
+    编号可以乱序，但必须覆盖 ``1..expected_count`` 且每个编号唯一、内容非空。
+    只有单条请求允许返回未编号的纯文本，便于兼容简单自定义 adapter。
+    """
+
+    if expected_count <= 0:
+        raise TranslationIntegrityError(f"{provider} 请求条数无效：{expected_count}")
+    if not isinstance(content, str):
+        raise TranslationIntegrityError(f"{provider} 返回译文类型无效")
+    text = content.strip()
+    if not text:
+        raise TranslationIntegrityError(f"{provider} 返回为空")
+
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
     parsed: dict[int, str] = {}
+    numbered_seen = False
+    unnumbered_lines: list[str] = []
     for line in lines:
-        head, sep, tail = line.partition(".")
-        if sep and head.strip().isdigit():
-            parsed[int(head.strip())] = tail.strip()
+        match = re.match(r"^(\d+)\s*[\.、]\s*(.*)$", line)
+        if match is None:
+            if re.match(r"^\d+\s*[\)\]）]", line):
+                raise TranslationIntegrityError(f"{provider} 返回编号格式无效")
+            unnumbered_lines.append(line)
             continue
-        head, sep, tail = line.partition("、")
-        if sep and head.strip().isdigit():
-            parsed[int(head.strip())] = tail.strip()
-    if parsed:
-        return [parsed.get(index, "") for index in range(1, expected_count + 1)]
+        numbered_seen = True
+        item_id = int(match.group(1))
+        if item_id < 1 or item_id > expected_count:
+            raise TranslationIntegrityError(
+                f"{provider} 返回越界编号：{item_id}（期望 1..{expected_count}）"
+            )
+        if item_id in parsed:
+            raise TranslationIntegrityError(f"{provider} 返回重复编号：{item_id}")
+        translated = match.group(2).strip()
+        if not translated:
+            raise TranslationIntegrityError(f"{provider} 第 {item_id} 条译文为空")
+        parsed[item_id] = translated
+
+    if numbered_seen:
+        if unnumbered_lines:
+            raise TranslationIntegrityError(f"{provider} 返回包含未编号条目")
+        missing = [str(index) for index in range(1, expected_count + 1) if index not in parsed]
+        if missing:
+            raise TranslationIntegrityError(f"{provider} 返回缺失编号：{','.join(missing[:10])}")
+        return [parsed[index] for index in range(1, expected_count + 1)]
     if expected_count == 1:
-        return [content.strip()]
-    return _align_count(lines, expected_count)
+        return _validate_positional_translations([text], 1, provider)
+    raise TranslationIntegrityError(f"{provider} 返回缺少可识别编号")
 
 
 def _align_count(items: list[str], expected_count: int) -> list[str]:
-    if len(items) == expected_count:
-        return items
-    if len(items) > expected_count:
-        return items[:expected_count]
-    return items + [""] * (expected_count - len(items))
+    """兼容旧内部调用名，但不再通过截断或补空修复 provider 缺陷。"""
+
+    return _validate_positional_translations(items, expected_count, "provider")

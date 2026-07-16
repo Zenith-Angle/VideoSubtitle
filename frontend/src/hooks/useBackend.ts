@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, defaultConfig, mergeConfig, normalizeTask, wsUrl } from "../api/client";
+import { api, bootstrapSession, defaultConfig, getSessionToken, mergeConfig, normalizeTask, setSessionToken, wsUrl } from "../api/client";
 import type { AppConfig, HealthResponse, LogEntry, ModelStatus, ProgressEvent, SubtitleTaskRequest, TaskRecord } from "../api/types";
 
 interface BackendState {
@@ -11,17 +11,30 @@ interface BackendState {
   loading: boolean;
   error?: string;
   wsConnected: boolean;
+  sessionReady: boolean;
+}
+
+function initialBackendUrl(): string {
+  if (typeof window !== "undefined" && ["http:", "https:"].includes(window.location.protocol)) {
+    const host = window.location.hostname;
+    if (["127.0.0.1", "localhost", "::1", "[::1]"].includes(host)) {
+      return window.location.origin;
+    }
+  }
+  return defaultConfig.backend_url;
 }
 
 function toErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function resolveTauriBackendUrl(): Promise<string | undefined> {
+async function resolveTauriBackendSession(): Promise<{ url: string; token: string } | undefined> {
   try {
     const { invoke } = await import("@tauri-apps/api/core");
     const port = await invoke<number>("get_backend_port");
-    return `http://127.0.0.1:${port}`;
+    const token = await invoke<string>("get_backend_token");
+    setSessionToken(token);
+    return { url: `http://127.0.0.1:${port}`, token };
   } catch {
     // 浏览器预览没有 Tauri invoke，继续使用默认后端地址。
     return undefined;
@@ -29,20 +42,22 @@ async function resolveTauriBackendUrl(): Promise<string | undefined> {
 }
 
 async function recoverTauriBackendUrl(currentUrl: string): Promise<string | undefined> {
-  const resolved = await resolveTauriBackendUrl();
-  return resolved ?? currentUrl;
+  const resolved = await resolveTauriBackendSession();
+  return resolved?.url ?? currentUrl;
 }
 
 export function useBackend() {
+  const initialConfig = useMemo(() => ({ ...defaultConfig, backend_url: initialBackendUrl() }), []);
   const [state, setState] = useState<BackendState>({
-    config: defaultConfig,
+    config: initialConfig,
     tasks: [],
     logs: [],
     models: [],
     loading: true,
     wsConnected: false,
+    sessionReady: false,
   });
-  const configRef = useRef(defaultConfig);
+  const configRef = useRef(initialConfig);
   const wsGenerationRef = useRef(0);
 
   useEffect(() => {
@@ -62,6 +77,9 @@ export function useBackend() {
         api.listModels(activeBackendUrl),
         api.listLogs(activeBackendUrl),
       ]);
+      const failures = [remoteConfig, tasks, models, logs]
+        .filter((result): result is PromiseRejectedResult => result.status === "rejected")
+        .map((result) => toErrorMessage(result.reason));
 
       setState((current) => ({
         ...current,
@@ -74,7 +92,7 @@ export function useBackend() {
         models: models.status === "fulfilled" ? models.value : current.models,
         logs: logs.status === "fulfilled" ? logs.value : current.logs,
         loading: false,
-        error: undefined,
+        error: failures.length ? `部分后端数据刷新失败：${failures.join("；")}` : undefined,
       }));
     } catch (error) {
       const recoveredUrl = await recoverTauriBackendUrl(activeBackendUrl);
@@ -95,15 +113,28 @@ export function useBackend() {
     }
   }, []);
 
+  const reportActionError = useCallback((error: unknown) => {
+    setState((current) => ({ ...current, error: toErrorMessage(error) }));
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
-    void resolveTauriBackendUrl().then((url) => {
-      if (!cancelled && url && url !== configRef.current.backend_url) {
+    void resolveTauriBackendSession().then(async (session) => {
+      const url = session?.url ?? configRef.current.backend_url;
+      if (!session) {
+        await bootstrapSession(url);
+      }
+      if (!cancelled) {
         setState((current) => ({
           ...current,
+          sessionReady: true,
           config: { ...current.config, backend_url: url },
         }));
         void refresh(url);
+      }
+    }).catch((error) => {
+      if (!cancelled) {
+        setState((current) => ({ ...current, loading: false, error: toErrorMessage(error) }));
       }
     });
     return () => {
@@ -112,7 +143,9 @@ export function useBackend() {
   }, [refresh]);
 
   useEffect(() => {
-    void refresh();
+    if (!state.sessionReady) {
+      return;
+    }
     const timer = window.setInterval(() => {
       void api.health(configRef.current.backend_url)
         .then((health) => setState((current) => ({ ...current, health, error: undefined })))
@@ -133,13 +166,17 @@ export function useBackend() {
         });
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [refresh]);
+  }, [refresh, state.sessionReady]);
 
   useEffect(() => {
+    if (!state.sessionReady) {
+      return;
+    }
     let disposed = false;
-    let reconnectTimer: number | undefined;
-    let progressSocket: WebSocket | undefined;
-    let logSocket: WebSocket | undefined;
+    type StreamName = "progress" | "logs";
+    const sockets: Partial<Record<StreamName, WebSocket>> = {};
+    const reconnectTimers: Partial<Record<StreamName, number>> = {};
+    const reconnectAttempts: Record<StreamName, number> = { progress: 0, logs: 0 };
     const generation = ++wsGenerationRef.current;
     const openState = { progress: false, logs: false };
 
@@ -151,19 +188,30 @@ export function useBackend() {
       // 两条流分别承载任务进度和日志；任一流在线即可说明后端 WS 通道可用。
       setState((current) => ({ ...current, wsConnected: openState.progress || openState.logs }));
     };
-    const scheduleReconnect = () => {
-      if (!isCurrent() || reconnectTimer !== undefined) {
+    const markAuthenticated = (name: StreamName) => {
+      openState[name] = true;
+      reconnectAttempts[name] = 0;
+      setConnected();
+    };
+    const scheduleReconnect = (name: StreamName) => {
+      if (!isCurrent() || reconnectTimers[name] !== undefined) {
         return;
       }
-      reconnectTimer = window.setTimeout(() => {
-        reconnectTimer = undefined;
-        connect();
-      }, 1500);
+      const delay = Math.min(1000 * 2 ** reconnectAttempts[name], 15000);
+      reconnectAttempts[name] += 1;
+      reconnectTimers[name] = window.setTimeout(() => {
+        delete reconnectTimers[name];
+        connect(name);
+      }, delay);
     };
 
     const handleProgressMessage = (event: MessageEvent) => {
       try {
         const payload = JSON.parse(event.data) as ProgressEvent;
+        if ((payload as { type?: string }).type === "authenticated") {
+          markAuthenticated("progress");
+          return;
+        }
         const nextRecord = payload.record ?? {
           id: payload.task_id,
           status: payload.status,
@@ -190,10 +238,19 @@ export function useBackend() {
     };
 
     const handleLogMessage = (event: MessageEvent) => {
-      const payload =
-        typeof event.data === "string" && event.data.trim().startsWith("{")
-          ? JSON.parse(event.data)
-          : { type: "log", level: "info", message: String(event.data), time: new Date().toISOString() };
+      let payload: Record<string, unknown>;
+      try {
+        payload =
+          typeof event.data === "string" && event.data.trim().startsWith("{")
+            ? JSON.parse(event.data)
+            : { type: "log", level: "info", message: String(event.data), time: new Date().toISOString() };
+      } catch {
+        return;
+      }
+      if (payload.type === "authenticated") {
+        markAuthenticated("logs");
+        return;
+      }
       if (payload.type && payload.type !== "log") {
         return;
       }
@@ -201,70 +258,61 @@ export function useBackend() {
         return;
       }
       const entry: LogEntry = {
-        level: payload.level ?? "info",
+        level: String(payload.level ?? "info"),
         message: String(payload.message),
-        time: payload.time ?? new Date().toISOString(),
-        logger: payload.logger,
-        task_id: payload.task_id,
+        time: String(payload.time ?? new Date().toISOString()),
+        logger: payload.logger ? String(payload.logger) : undefined,
+        task_id: payload.task_id ? String(payload.task_id) : undefined,
       };
       setState((current) => ({ ...current, logs: [entry, ...current.logs].slice(0, 300) }));
     };
 
-    function connect() {
+    async function renewSession() {
+      const session = await resolveTauriBackendSession();
+      if (!session) {
+        await bootstrapSession(backendUrl);
+      }
+    }
+
+    function connect(name: StreamName) {
       if (!isCurrent()) {
         return;
       }
-      progressSocket?.close();
-      logSocket?.close();
-      openState.progress = false;
-      openState.logs = false;
+      sockets[name]?.close();
+      openState[name] = false;
       setConnected();
 
-      progressSocket = new WebSocket(wsUrl("/api/tasks/ws", backendUrl));
-      logSocket = new WebSocket(wsUrl("/api/logs/ws", backendUrl));
-
-      progressSocket.onopen = () => {
-        openState.progress = true;
+      const path = name === "progress" ? "/api/tasks/ws" : "/api/logs/ws";
+      const socket = new WebSocket(wsUrl(path, backendUrl));
+      sockets[name] = socket;
+      socket.onopen = () => {
+        socket.send(JSON.stringify({ type: "authenticate", token: getSessionToken() }));
+      };
+      socket.onclose = (event) => {
+        openState[name] = false;
+        setConnected();
+        if (event.code === 4401) {
+          void renewSession().finally(() => scheduleReconnect(name));
+        } else {
+          scheduleReconnect(name);
+        }
+      };
+      socket.onerror = () => {
+        openState[name] = false;
         setConnected();
       };
-      progressSocket.onclose = () => {
-        openState.progress = false;
-        setConnected();
-        scheduleReconnect();
-      };
-      progressSocket.onerror = () => {
-        openState.progress = false;
-        setConnected();
-      };
-      progressSocket.onmessage = handleProgressMessage;
-
-      logSocket.onopen = () => {
-        openState.logs = true;
-        setConnected();
-      };
-      logSocket.onclose = () => {
-        openState.logs = false;
-        setConnected();
-        scheduleReconnect();
-      };
-      logSocket.onerror = () => {
-        openState.logs = false;
-        setConnected();
-      };
-      logSocket.onmessage = handleLogMessage;
+      socket.onmessage = name === "progress" ? handleProgressMessage : handleLogMessage;
     }
 
-    connect();
+    connect("progress");
+    connect("logs");
 
     return () => {
       disposed = true;
-      if (reconnectTimer !== undefined) {
-        window.clearTimeout(reconnectTimer);
-      }
-      progressSocket?.close();
-      logSocket?.close();
+      Object.values(reconnectTimers).forEach((timer) => window.clearTimeout(timer));
+      Object.values(sockets).forEach((socket) => socket.close());
     };
-  }, [backendUrl]);
+  }, [backendUrl, state.sessionReady]);
 
   const actions = useMemo(
     () => ({
@@ -272,43 +320,116 @@ export function useBackend() {
         setState((current) => ({ ...current, config }));
       },
       async saveConfig(config: AppConfig) {
-        const saved = await api.saveConfig(config, config.backend_url);
-        setState((current) => ({ ...current, config: { ...mergeConfig(saved), backend_url: config.backend_url } }));
+        try {
+          const activeUrl = configRef.current.backend_url;
+          const saved = await api.saveConfig(config, activeUrl);
+          setState((current) => ({ ...current, error: undefined, config: { ...mergeConfig(saved), backend_url: activeUrl } }));
+        } catch (error) {
+          reportActionError(error);
+          throw error;
+        }
       },
       async createTask(payload: SubtitleTaskRequest) {
-        const created = await api.createTask(payload, configRef.current.backend_url).catch(async (error) => {
-          const url = await recoverTauriBackendUrl(configRef.current.backend_url);
-          if (url) {
-            setState((current) => ({ ...current, config: { ...current.config, backend_url: url } }));
-            return api.createTask(payload, url);
+        try {
+          const created = await api.createTask(payload, configRef.current.backend_url).catch(async (error) => {
+            const url = await recoverTauriBackendUrl(configRef.current.backend_url);
+            if (url) {
+              setState((current) => ({ ...current, config: { ...current.config, backend_url: url } }));
+              return api.createTask(payload, url);
+            }
+            throw error;
+          });
+          setState((current) => ({ ...current, error: undefined, tasks: [normalizeTask(created), ...current.tasks] }));
+        } catch (error) {
+          reportActionError(error);
+        }
+      },
+      async createUploadedTasks(files: File[], payload: SubtitleTaskRequest) {
+        try {
+          const createdTasks: TaskRecord[] = [];
+          for (const file of files) {
+            const uploaded = await api.uploadFile(file, configRef.current.backend_url);
+            const created = await api.createTask({
+              ...payload,
+              input_path: undefined,
+              output_dir: undefined,
+              upload_id: uploaded.upload_id,
+              kind: uploaded.kind,
+            }, configRef.current.backend_url);
+            createdTasks.push(normalizeTask(created));
           }
+          setState((current) => ({ ...current, error: undefined, tasks: [...createdTasks.reverse(), ...current.tasks] }));
+        } catch (error) {
+          reportActionError(error);
           throw error;
-        });
-        setState((current) => ({ ...current, tasks: [normalizeTask(created), ...current.tasks] }));
+        }
+      },
+      async downloadArtifact(taskId: string, kind: "original" | "translated") {
+        try {
+          const { blob, filename } = await api.downloadArtifact(taskId, kind, configRef.current.backend_url);
+          const href = URL.createObjectURL(blob);
+          try {
+            const link = document.createElement("a");
+            link.href = href;
+            link.download = filename;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+          } finally {
+            URL.revokeObjectURL(href);
+          }
+        } catch (error) {
+          reportActionError(error);
+          throw error;
+        }
       },
       async pauseTask(taskId: string) {
-        const task = await api.pauseTask(taskId, configRef.current.backend_url);
-        setState((current) => ({ ...current, tasks: current.tasks.map((item) => (item.id === taskId ? normalizeTask(task) : item)) }));
+        try {
+          const task = await api.pauseTask(taskId, configRef.current.backend_url);
+          setState((current) => ({ ...current, error: undefined, tasks: current.tasks.map((item) => (item.id === taskId ? { ...item, ...normalizeTask(task) } : item)) }));
+        } catch (error) {
+          reportActionError(error);
+        }
       },
       async resumeTask(taskId: string) {
-        const task = await api.resumeTask(taskId, configRef.current.backend_url);
-        setState((current) => ({ ...current, tasks: current.tasks.map((item) => (item.id === taskId ? normalizeTask(task) : item)) }));
+        try {
+          const task = await api.resumeTask(taskId, configRef.current.backend_url);
+          setState((current) => ({ ...current, error: undefined, tasks: current.tasks.map((item) => (item.id === taskId ? { ...item, ...normalizeTask(task) } : item)) }));
+        } catch (error) {
+          reportActionError(error);
+        }
       },
       async cancelTask(taskId: string) {
-        const task = await api.cancelTask(taskId, configRef.current.backend_url);
-        setState((current) => ({ ...current, tasks: current.tasks.map((item) => (item.id === taskId ? normalizeTask(task) : item)) }));
+        try {
+          const task = await api.cancelTask(taskId, configRef.current.backend_url);
+          setState((current) => ({ ...current, error: undefined, tasks: current.tasks.map((item) => (item.id === taskId ? { ...item, ...normalizeTask(task) } : item)) }));
+        } catch (error) {
+          reportActionError(error);
+        }
       },
       async deleteTask(taskId: string) {
-        await api.deleteTask(taskId, configRef.current.backend_url);
-        setState((current) => ({ ...current, tasks: current.tasks.filter((item) => item.id !== taskId) }));
+        try {
+          await api.deleteTask(taskId, configRef.current.backend_url);
+          setState((current) => ({ ...current, error: undefined, tasks: current.tasks.filter((item) => item.id !== taskId) }));
+        } catch (error) {
+          reportActionError(error);
+        }
       },
       async clearLogs() {
-        await api.clearLogs(configRef.current.backend_url);
-        setState((current) => ({ ...current, logs: [] }));
+        try {
+          const result = await api.clearLogs(configRef.current.backend_url);
+          setState((current) => ({
+            ...current,
+            logs: result.failed.length ? current.logs : [],
+            error: result.failed.length ? `部分日志无法清除：${result.failed.map((item) => item.file).join("、")}` : undefined,
+          }));
+        } catch (error) {
+          reportActionError(error);
+        }
       },
       refresh: () => refresh(),
     }),
-    [refresh],
+    [refresh, reportActionError],
   );
 
   return { ...state, backendUrl, actions };

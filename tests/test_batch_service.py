@@ -83,3 +83,42 @@ def test_batch_pause_resume_cancel_delegates_to_children(tmp_path) -> None:
     assert child.paused is True
     assert child.resumed is True
     assert child.cancelled is True
+
+
+def test_batch_child_failure_marks_batch_failed_and_stops_creating(tmp_path) -> None:
+    class FailingTaskRegistry(FakeTaskRegistry):
+        def create(self, path, input_type, **kwargs):
+            task = super().create(path, input_type)
+            task.progress = SimpleNamespace(status=TaskStatus.FAILED)
+            return task
+
+    (tmp_path / "a.srt").write_text("", encoding="utf-8")
+    (tmp_path / "b.srt").write_text("", encoding="utf-8")
+    tasks = FailingTaskRegistry()
+    registry = BatchRegistry(tasks)  # type: ignore[arg-type]
+    batch = registry.create(tmp_path)
+
+    wait_until(lambda: batch.status in {TaskStatus.FAILED, TaskStatus.FINISHED})
+
+    assert batch.status == TaskStatus.FAILED
+    assert len(tasks.created) == 1
+
+
+def test_batch_cancel_does_not_create_later_children(tmp_path) -> None:
+    class SlowTaskRegistry(FakeTaskRegistry):
+        def create(self, path, input_type, **kwargs):
+            task = super().create(path, input_type)
+            task.progress = SimpleNamespace(status=TaskStatus.RUNNING)
+            task.thread = SimpleNamespace(join=lambda: time.sleep(0.2), is_alive=lambda: True)
+            return task
+
+    for name in ["a.srt", "b.srt", "c.srt"]:
+        (tmp_path / name).write_text("", encoding="utf-8")
+    tasks = SlowTaskRegistry()
+    registry = BatchRegistry(tasks)  # type: ignore[arg-type]
+    batch = registry.create(tmp_path)
+    wait_until(lambda: bool(tasks.created))
+    registry.cancel(batch.batch_id)
+
+    wait_until(lambda: batch.status == TaskStatus.CANCELLED)
+    assert len(tasks.created) == 1

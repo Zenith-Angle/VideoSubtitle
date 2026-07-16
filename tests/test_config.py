@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
 from video_subtitle.config.manager import ConfigManager
 
 
 def test_default_config_uses_project_models(config_manager: ConfigManager) -> None:
     cfg = config_manager.get()
-    assert cfg["paths"]["model_dir"].endswith("VideoSubtitle\\models")
+    assert cfg["paths"]["model_dir"] == "models"
+    assert config_manager.model_dir() == config_manager.paths.app_root / "models"
     assert cfg["asr"]["preset"] == "large-v3-turbo"
     assert cfg["asr"]["model"] == "large-v3-turbo"
     assert cfg["llm"]["fallback_chain"] == ["deepseek_flash", "local_ct2_nllb"]
@@ -14,6 +17,13 @@ def test_default_config_uses_project_models(config_manager: ConfigManager) -> No
     assert cfg["llm"]["profiles"]["deepseek_flash"]["api"] == "openai-completions"
     assert cfg["llm"]["profiles"]["deepseek_flash"]["thinking"] == "disabled"
     assert cfg["translation"]["enabled"] is True
+
+
+def test_concurrent_config_updates_do_not_lose_independent_keys(config_manager: ConfigManager) -> None:
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(lambda index: config_manager.update({"concurrency_test": {f"key_{index}": index}}), range(16)))
+
+    assert config_manager.get()["concurrency_test"] == {f"key_{index}": index for index in range(16)}
 
 
 def test_update_and_profile_management(config_manager: ConfigManager) -> None:

@@ -56,7 +56,9 @@ $pythonHome = Split-Path -Parent $pythonExeSource
 $pythonExeTarget = Join-Path $embeddedPath "python.exe"
 if (-not (Test-Path $pythonExeTarget)) {
     Write-Host "Copying current Python runtime to embedded-python: $pythonHome"
-    Copy-Item -LiteralPath (Join-Path $pythonHome "*") -Destination $embeddedPath -Recurse -Force
+    Get-ChildItem -LiteralPath $pythonHome -Force | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination $embeddedPath -Recurse -Force
+    }
 }
 if (-not (Test-Path $pythonExeTarget)) {
     Copy-Item -LiteralPath $pythonExeSource -Destination $pythonExeTarget -Force
@@ -100,8 +102,10 @@ VideoSubtitle release model policy
 Set-Content -LiteralPath (Join-Path $releasePath "MODELS.txt") -Value $modelNote -Encoding UTF8
 
 if (-not $SkipInstall) {
-    & $pythonExeTarget -s -m pip install --upgrade pip
     & $pythonExeTarget -s -m pip install -r $requirementsPath
+    if ($LASTEXITCODE -ne 0) {
+        throw "Embedded Python dependency installation failed"
+    }
 }
 
 Write-Host "Release backend prepared: $releasePath"

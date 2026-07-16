@@ -6,6 +6,7 @@ from video_subtitle.utils.file_utils import (
     scan_inputs,
     should_skip_video,
 )
+from video_subtitle.services.artifact_service import OutputReservation, sidecar_path
 
 
 def test_language_suffix_known_and_unknown_codes() -> None:
@@ -60,3 +61,40 @@ def test_should_skip_video_when_matching_subtitle_exists(tmp_path) -> None:
 
     (tmp_path / "movie_JP.srt").write_text("", encoding="utf-8")
     assert should_skip_video(video) is True
+
+
+def test_scan_inputs_skips_generated_cleaned_and_target_subtitles(tmp_path) -> None:
+    source = tmp_path / "movie_JP.srt"
+    cleaned = tmp_path / "movie_JP.cleaned.srt"
+    target = tmp_path / "movie_zh.srt"
+    target_plain = tmp_path / "movie.srt"
+    source.write_text("", encoding="utf-8")
+    cleaned.write_text("", encoding="utf-8")
+    target.write_text("", encoding="utf-8")
+    target_plain.write_text("", encoding="utf-8")
+
+    assert scan_inputs(tmp_path) == [source]
+
+
+def test_chinese_srt_path_never_overwrites_input_subtitle(tmp_path) -> None:
+    source = tmp_path / "movie.srt"
+    source.write_text("", encoding="utf-8")
+
+    assert chinese_srt_path(source, "subtitle") != source
+
+
+def test_output_reservation_adds_model_then_number_without_overwrite(tmp_path) -> None:
+    preferred = tmp_path / "movie.srt"
+    preferred.write_text("user subtitle", encoding="utf-8")
+
+    first = OutputReservation.reserve(preferred, selected_model="deepseek/chat", role="translated")
+    assert first.path.name == "movie_deepseek_chat.srt"
+    first.commit_text("translated one")
+
+    second = OutputReservation.reserve(preferred, selected_model="deepseek/chat", role="translated")
+    assert second.path.name == "movie_deepseek_chat_2.srt"
+    second.commit_text("translated two")
+
+    assert preferred.read_text(encoding="utf-8") == "user subtitle"
+    assert sidecar_path(first.path).is_file()
+    assert sidecar_path(second.path).is_file()

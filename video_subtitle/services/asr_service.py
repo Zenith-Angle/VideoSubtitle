@@ -16,6 +16,8 @@ class ASRService:
     def __init__(self, config: ConfigManager):
         self.config = config
         self._providers: dict[tuple[str, str], object] = {}
+        self.last_provider: str | None = None
+        self.last_model: str | None = None
 
     def transcribe(
         self,
@@ -29,6 +31,8 @@ class ASRService:
             engine=asr_config.get("engine"),
             model=asr_config.get("model"),
         )
+        self.last_provider = preset.provider
+        self.last_model = preset.model_name
         provider = self._provider(preset.provider, preset.model_name)
         language = None if asr_config.get("language") == "auto" else asr_config.get("language")
         extra = dict(asr_config.get("extra") or {})

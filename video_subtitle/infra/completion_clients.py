@@ -1,0 +1,304 @@
+"""LLM completion clients used by subtitle planning.
+
+This module deliberately has no dependency on the translation client contracts:
+planning needs the provider's raw text and validates its own structured output.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+import re
+from typing import Any, Protocol
+
+import httpx
+
+from .errors import ProviderUnavailableError, TranslationInterrupted
+
+
+InterruptChecker = Callable[[], None]
+
+
+@dataclass(frozen=True, slots=True)
+class CompletionResponse:
+    text: str
+    provider: str
+    model: str = ""
+    raw: Any = None
+
+
+class CompletionClient(Protocol):
+    """Minimal raw-text completion contract."""
+
+    name: str
+
+    def complete(
+        self,
+        prompt: str,
+        *,
+        system_prompt: str = "",
+        check_interrupt: InterruptChecker | None = None,
+        timeout: float | None = None,
+    ) -> CompletionResponse:
+        ...
+
+
+def _check_interrupt(check_interrupt: InterruptChecker | None) -> None:
+    if check_interrupt is not None:
+        check_interrupt()
+
+
+def _safe_error(provider: str, exc: BaseException) -> str:
+    """Remove credentials and response bodies from provider-facing errors."""
+
+    message = str(exc)
+    message = re.sub(r"(?i)(bearer\s+)[^\s,;]+", r"\1<redacted>", message)
+    message = re.sub(r"(?i)(api[_-]?key|token|secret)(\s*[=:]\s*)[^\s,;]+", r"\1\2<redacted>", message)
+    # URLs may contain query-string keys; keep only the endpoint origin/path.
+    message = re.sub(r"([?&](?:key|api[_-]?key|token|secret)=)[^&\s]+", r"\1<redacted>", message)
+    if len(message) > 300:
+        message = message[:300] + "..."
+    return f"{provider} 请求失败：{message}"
+
+
+@dataclass(frozen=True, slots=True)
+class OpenAICompletionConfig:
+    base_url: str
+    api_key: str
+    model: str
+    timeout: float = 180.0
+    organization: str = ""
+    thinking: str = ""
+    reasoning_effort: str = ""
+    extra_headers: Mapping[str, str] = field(default_factory=dict)
+
+
+class OpenAICompatibleCompletionClient:
+    name = "openai_compatible"
+
+    def __init__(self, config: OpenAICompletionConfig) -> None:
+        self.config = config
+
+    def complete(
+        self,
+        prompt: str,
+        *,
+        system_prompt: str = "",
+        check_interrupt: InterruptChecker | None = None,
+        timeout: float | None = None,
+    ) -> CompletionResponse:
+        _check_interrupt(check_interrupt)
+        if not self.config.api_key:
+            raise ProviderUnavailableError("openai_compatible 缺少 api_key")
+        messages: list[dict[str, str]] = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+        headers = {"Authorization": f"Bearer {self.config.api_key}", **dict(self.config.extra_headers)}
+        if self.config.organization:
+            headers.setdefault("OpenAI-Organization", self.config.organization)
+        payload: dict[str, Any] = {
+            "model": self.config.model,
+            "messages": messages,
+            "temperature": 0.1,
+            "max_tokens": 4096,
+            "stream": False,
+        }
+        if self.config.thinking in {"enabled", "disabled"}:
+            payload["thinking"] = {"type": self.config.thinking}
+        if self.config.reasoning_effort:
+            payload["reasoning_effort"] = self.config.reasoning_effort
+        try:
+            response = httpx.post(
+                f"{self.config.base_url.rstrip('/')}/chat/completions",
+                headers=headers,
+                json=payload,
+                timeout=timeout or self.config.timeout,
+            )
+            response.raise_for_status()
+            data = response.json()
+        except Exception as exc:
+            raise ProviderUnavailableError(_safe_error(self.name, exc)) from exc
+        choices = data.get("choices") if isinstance(data, dict) else None
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise ProviderUnavailableError(f"{self.name} 返回缺少 choices")
+        message = choices[0].get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, str) or not content.strip():
+            raise ProviderUnavailableError(f"{self.name} 返回内容为空")
+        _check_interrupt(check_interrupt)
+        return CompletionResponse(content, self.name, self.config.model, data)
+
+
+@dataclass(frozen=True, slots=True)
+class OllamaCompletionConfig:
+    model: str
+    base_url: str = "http://127.0.0.1:11434"
+    timeout: float = 180.0
+    keep_alive: str | None = None
+
+
+class OllamaCompletionClient:
+    name = "ollama"
+
+    def __init__(self, config: OllamaCompletionConfig) -> None:
+        self.config = config
+
+    def complete(
+        self,
+        prompt: str,
+        *,
+        system_prompt: str = "",
+        check_interrupt: InterruptChecker | None = None,
+        timeout: float | None = None,
+    ) -> CompletionResponse:
+        _check_interrupt(check_interrupt)
+        messages: list[dict[str, str]] = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+        payload: dict[str, Any] = {
+            "model": self.config.model,
+            "stream": False,
+            "messages": messages,
+            "options": {"temperature": 0.1, "num_predict": 4096},
+        }
+        if self.config.keep_alive is not None:
+            payload["keep_alive"] = self.config.keep_alive
+        try:
+            response = httpx.post(
+                f"{self.config.base_url.rstrip('/')}/api/chat",
+                json=payload,
+                timeout=timeout or self.config.timeout,
+            )
+            response.raise_for_status()
+            data = response.json()
+        except Exception as exc:
+            raise ProviderUnavailableError(_safe_error(self.name, exc)) from exc
+        message = data.get("message") if isinstance(data, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, str) or not content.strip():
+            raise ProviderUnavailableError(f"{self.name} 返回内容为空")
+        _check_interrupt(check_interrupt)
+        return CompletionResponse(content, self.name, self.config.model, data)
+
+
+@dataclass(frozen=True, slots=True)
+class CompletionAttempt:
+    provider: str
+    model: str
+    ok: bool
+    error: str = ""
+
+
+class FallbackCompletionClient:
+    name = "fallback"
+
+    def __init__(self, clients: Sequence[CompletionClient], warnings: list[str] | None = None) -> None:
+        self.clients = list(clients)
+        self.warnings = warnings if warnings is not None else []
+        self.last_attempts: list[CompletionAttempt] = []
+
+    def complete(
+        self,
+        prompt: str,
+        *,
+        system_prompt: str = "",
+        check_interrupt: InterruptChecker | None = None,
+        timeout: float | None = None,
+    ) -> CompletionResponse:
+        self.last_attempts = []
+        if not self.clients:
+            raise ProviderUnavailableError("没有可用的 completion provider")
+        errors: list[str] = []
+        for client in self.clients:
+            _check_interrupt(check_interrupt)
+            provider = getattr(client, "name", client.__class__.__name__)
+            model = getattr(getattr(client, "config", None), "model", "")
+            try:
+                try:
+                    result = client.complete(prompt, system_prompt=system_prompt, check_interrupt=check_interrupt, timeout=timeout)
+                except TypeError as exc:
+                    # Small test/integration adapters often expose only prompt + check_interrupt.
+                    if "unexpected keyword" not in str(exc) and "positional argument" not in str(exc):
+                        raise
+                    try:
+                        result = client.complete(prompt, check_interrupt=check_interrupt)
+                    except TypeError:
+                        result = client.complete(prompt)
+                if isinstance(result, str):
+                    result = CompletionResponse(result, provider, model)
+                if not isinstance(result, CompletionResponse) or not result.text.strip():
+                    raise ProviderUnavailableError(f"{provider} 返回为空")
+            except TranslationInterrupted:
+                raise
+            except Exception as exc:
+                error = str(exc)
+                errors.append(error)
+                self.last_attempts.append(CompletionAttempt(provider, model, False, error))
+                continue
+            self.last_attempts.append(CompletionAttempt(result.provider, result.model, True))
+            return result
+        raise ProviderUnavailableError("所有 completion fallback 均失败：" + "；".join(errors[:3]))
+
+
+SUPPORTED_PROVIDERS = {"ollama", "openai", "openai-compatible", "openai_compatible", "openai-completions", "openai_completions"}
+UNSUPPORTED_TRANSLATION_PROVIDERS = {"local_ct2", "google", "microsoft", "mymemory", "local", "ct2"}
+
+
+def _profile_provider(profile: Mapping[str, Any]) -> str:
+    return str(profile.get("provider") or profile.get("api") or "").strip().lower()
+
+
+def build_completion_client(config_manager_or_config: Any, warnings: list[str] | None = None) -> FallbackCompletionClient:
+    """Build a raw completion fallback chain from a ConfigManager-like object."""
+
+    warnings = warnings if warnings is not None else []
+    config = config_manager_or_config.get() if not isinstance(config_manager_or_config, Mapping) and hasattr(config_manager_or_config, "get") else config_manager_or_config
+    config = config if isinstance(config, Mapping) else {}
+    llm = config.get("llm") if isinstance(config.get("llm"), Mapping) else {}
+    profiles = llm.get("profiles") if isinstance(llm.get("profiles"), Mapping) else {}
+    chain = llm.get("fallback_chain") if isinstance(llm.get("fallback_chain"), Sequence) and not isinstance(llm.get("fallback_chain"), (str, bytes)) else []
+    clients: list[CompletionClient] = []
+    for name in chain:
+        profile = profiles.get(name) if isinstance(profiles, Mapping) else None
+        if not isinstance(profile, Mapping):
+            warnings.append(f"completion profile {name!r} 不存在，已跳过")
+            continue
+        provider = _profile_provider(profile)
+        if provider in UNSUPPORTED_TRANSLATION_PROVIDERS:
+            warnings.append(f"completion 不支持 provider={provider}（profile={name}），已跳过")
+            continue
+        model = str(profile.get("model") or profile.get("model_id") or "")
+        try:
+            if provider == "ollama":
+                if not model:
+                    raise ValueError("缺少 model")
+                clients.append(OllamaCompletionClient(OllamaCompletionConfig(model=model, base_url=str(profile.get("base_url") or "http://127.0.0.1:11434"), timeout=float(profile.get("timeout") or llm.get("timeout") or 180))))
+            elif provider in SUPPORTED_PROVIDERS:
+                api_key = str(profile.get("api_key") or "")
+                if not api_key:
+                    raise ValueError("缺少 api_key")
+                clients.append(OpenAICompatibleCompletionClient(OpenAICompletionConfig(
+                    base_url=str(profile.get("base_url") or ""),
+                    api_key=api_key,
+                    model=model,
+                    timeout=float(profile.get("timeout") or llm.get("timeout") or 180),
+                    thinking=str(profile.get("thinking") or ""),
+                    reasoning_effort=str(profile.get("reasoning_effort") or ""),
+                )))
+            else:
+                warnings.append(f"completion 不支持 provider={provider or '<empty>'}（profile={name}），已跳过")
+        except (TypeError, ValueError) as exc:
+            warnings.append(f"completion profile {name!r} 无效：{exc}")
+    return FallbackCompletionClient(clients, warnings)
+
+
+# Friendly aliases used by integrations and tests.
+create_completion_client = build_completion_client
+OpenAICompatibleClient = OpenAICompatibleCompletionClient
+OllamaClient = OllamaCompletionClient
+OpenAICompatibleConfig = OpenAICompletionConfig
+OllamaConfig = OllamaCompletionConfig
+create_completion_fallback = build_completion_client
+CompletionFallbackClient = FallbackCompletionClient

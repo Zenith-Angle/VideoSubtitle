@@ -17,6 +17,7 @@ MIN_SEGMENT_DURATION = 0.5
 MAX_SEGMENT_DURATION = 7.0
 MIN_TIMELINE_GAP = 0.02
 SHORT_MERGE_MAX_GAP = 0.35
+SHORT_TEXT_DURATION_CAPS = ((1, 2.0), (2, 2.5), (4, 3.5))
 
 
 def parse_timestamp(value: str) -> float:
@@ -89,6 +90,7 @@ class SubtitleService:
                 # 过短片段通常是 ASR 切分抖动，只在时间上足够贴近时向前合并，避免跨长静音误拉长字幕。
                 merged[-1].end = segment.end
                 merged[-1].text = f"{merged[-1].text} {segment.text}".strip()
+                merged[-1].source_ids = tuple(dict.fromkeys((*merged[-1].source_ids, *segment.source_ids)))
                 index += 1
                 continue
             if (
@@ -105,6 +107,7 @@ class SubtitleService:
                         end=next_segment.end,
                         text=f"{segment.text} {next_segment.text}".strip(),
                         language=segment.language,
+                        source_ids=tuple(dict.fromkeys((*segment.source_ids, *next_segment.source_ids))),
                     )
                 )
                 index += 2
@@ -127,9 +130,26 @@ class SubtitleService:
                     segment.end = latest_end
             elif segment.end - segment.start < MIN_SEGMENT_DURATION:
                 segment.end = segment.start + MIN_SEGMENT_DURATION
+            duration_cap = self._short_text_duration_cap(segment.text)
+            if duration_cap is not None and segment.end - segment.start > duration_cap:
+                # 极短对白和语气词不应仅因为 ASR 给出宽时间窗就长期占据画面。
+                # 缩短后留下空白，不借用下一条字幕的时间，也不移动其入点。
+                segment.end = segment.start + duration_cap
             if segment.end - segment.start > MAX_SEGMENT_DURATION:
                 segment.end = segment.start + MAX_SEGMENT_DURATION
         return normalized
+
+    def _short_text_duration_cap(self, text: str) -> float | None:
+        compact = re.sub(r"\s+", "", text.strip())
+        if not compact:
+            return MIN_SEGMENT_DURATION
+        content = re.sub(r"[\W_]+", "", compact, flags=re.UNICODE)
+        length = len(content) or len(compact)
+        for max_length, cap in SHORT_TEXT_DURATION_CAPS:
+            if length <= max_length:
+                # 明确拖音可略长，但仍避免一个语气词占满 7 秒上限。
+                return cap + (0.75 if re.search(r"[ー—…]{1,}$", compact) else 0.0)
+        return None
 
     def cleaned_srt_path(self, subtitle_path: Path) -> Path:
         return subtitle_path.with_name(f"{subtitle_path.stem}.cleaned{subtitle_path.suffix}")
@@ -154,6 +174,7 @@ class SubtitleService:
                     text=text,
                     language=segment.language,
                     translation=segment.translation,
+                    source_ids=segment.source_ids,
                 )
             )
         return result

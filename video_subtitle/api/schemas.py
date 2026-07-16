@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 class CreateTaskRequest(BaseModel):
     file_path: str = ""
     input_path: str = ""
+    upload_id: str | None = None
     input_type: Literal["video", "audio", "subtitle"] = "video"
     kind: Literal["video", "audio", "subtitle", "batch"] = "video"
     source_lang: str | None = None
@@ -19,6 +20,7 @@ class CreateTaskRequest(BaseModel):
     translation_profile: str | None = None
     fallback_chain: list[str] = Field(default_factory=list)
     glossary: dict[str, str] = Field(default_factory=dict)
+    output_dir: str | None = None
 
     def model_post_init(self, __context) -> None:
         if not self.file_path and self.input_path:
@@ -31,6 +33,7 @@ class CreateTaskRequest(BaseModel):
 
 class TaskResponse(BaseModel):
     task_id: str
+    upload_id: str | None = None
     file_path: str
     input_type: str
     status: str
@@ -38,6 +41,29 @@ class TaskResponse(BaseModel):
     progress: dict[str, Any]
     error: str | None = None
     result: dict[str, Any] | None = None
+    output_dir: str | None = None
+    target_language: str = "zh"
+    translation_profile: str | None = None
+    fallback_chain: list[str] = Field(default_factory=list)
+    # Frontend-compatible aliases are included in every task snapshot.
+    id: str | None = None
+    name: str | None = None
+    input_path: str | None = None
+    overall_progress: int | None = None
+    stage_progress: int | None = None
+    stage_detail: str | None = None
+    total_segments: int | None = None
+    translated_count: int | None = None
+    processed_seconds: float | None = None
+    duration_seconds: float | None = None
+    message: str | None = None
+    output_path: str | None = None
+    created_at: float | None = None
+    warnings: list[str] = Field(default_factory=list)
+    processing_summary: dict[str, Any] = Field(default_factory=dict)
+    artifacts: list[dict[str, Any]] = Field(default_factory=list)
+    selected_asr_model: str | None = None
+    selected_translation_model: str | None = None
 
 
 class CreateBatchRequest(BaseModel):

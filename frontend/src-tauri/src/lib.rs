@@ -22,6 +22,7 @@ struct BackendRuntime {
     child: Mutex<Option<Child>>,
     port: u16,
     logs_dir: PathBuf,
+    session_file: PathBuf,
     shutting_down: AtomicBool,
 }
 
@@ -38,6 +39,7 @@ impl Drop for BackendRuntime {
                 let _ = child.wait();
             }
         }
+        let _ = std::fs::remove_file(&self.session_file);
     }
 }
 
@@ -45,6 +47,59 @@ impl Drop for BackendRuntime {
 fn get_backend_port(state: tauri::State<'_, BackendState>) -> Result<u16, String> {
     ensure_backend_running(&state.runtime)?;
     Ok(state.runtime.port)
+}
+
+#[tauri::command]
+fn get_backend_token(state: tauri::State<'_, BackendState>) -> Result<String, String> {
+    ensure_backend_running(&state.runtime)?;
+    for _ in 0..30 {
+        if let Ok(token) = std::fs::read_to_string(&state.runtime.session_file) {
+            if let Some(token) = normalize_session_token(&token) {
+                return Ok(token);
+            }
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err("后端会话凭据未就绪".to_string())
+}
+
+#[tauri::command]
+fn open_web_ui(state: tauri::State<'_, BackendState>) -> Result<String, String> {
+    ensure_backend_running(&state.runtime)?;
+    let url = format!("http://127.0.0.1:{}", state.runtime.port);
+
+    #[cfg(target_os = "windows")]
+    Command::new("explorer.exe")
+        .arg(&url)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| format!("无法打开 Web UI: {}", err))?;
+
+    #[cfg(target_os = "macos")]
+    Command::new("open")
+        .arg(&url)
+        .spawn()
+        .map_err(|err| format!("无法打开 Web UI: {}", err))?;
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    Command::new("xdg-open")
+        .arg(&url)
+        .spawn()
+        .map_err(|err| format!("无法打开 Web UI: {}", err))?;
+
+    Ok(url)
+}
+
+fn normalize_session_token(raw: &str) -> Option<String> {
+    let token = raw.trim();
+    (token.len() >= 32).then(|| token.to_string())
+}
+
+fn session_file_path(process_id: u32) -> PathBuf {
+    std::env::temp_dir().join(format!("videosubtitle-session-{}.token", process_id))
 }
 
 fn find_python_backend() -> Result<(PathBuf, PathBuf), String> {
@@ -56,7 +111,10 @@ fn find_python_backend() -> Result<(PathBuf, PathBuf), String> {
         exe_dir.join("embedded-python"),
         exe_dir.join("..").join("embedded-python"),
         PathBuf::from("..").join("release").join("embedded-python"),
-        PathBuf::from("..").join("..").join("release").join("embedded-python"),
+        PathBuf::from("..")
+            .join("..")
+            .join("release")
+            .join("embedded-python"),
     ];
     for root in candidates {
         let python = root.join("python.exe");
@@ -117,7 +175,8 @@ fn health_check(port: u16) -> bool {
     }
     let mut response = String::new();
     stream.read_to_string(&mut response).is_ok()
-        && (response.contains("\"status\":\"online\"") || response.contains("\"legacy_status\":\"ok\""))
+        && (response.contains("\"status\":\"online\"")
+            || response.contains("\"legacy_status\":\"ok\""))
 }
 
 fn wait_for_backend(port: u16) -> Result<(), String> {
@@ -131,11 +190,18 @@ fn wait_for_backend(port: u16) -> Result<(), String> {
     Err("后端 30 秒内未就绪".to_string())
 }
 
-fn start_backend(port: u16, logs_dir: &PathBuf) -> Result<Option<Child>, String> {
+fn start_backend(
+    port: u16,
+    logs_dir: &PathBuf,
+    session_file: &PathBuf,
+) -> Result<Option<Child>, String> {
     if is_port_ready(port) && !health_check(port) {
         append_supervisor_log(
             logs_dir,
-            &format!("port {} is occupied but health check failed before startup", port),
+            &format!(
+                "port {} is occupied but health check failed before startup",
+                port
+            ),
         );
     }
     let (python, backend) = find_python_backend()?;
@@ -154,6 +220,7 @@ fn start_backend(port: u16, logs_dir: &PathBuf) -> Result<Option<Child>, String>
     cmd.args(["-m", "video_subtitle.main", "--port", &port.to_string()])
         .current_dir(&backend)
         .env("PYTHONPATH", &backend)
+        .env("VIDEOSUBTITLE_SESSION_FILE", session_file)
         // 后端不需要从桌面壳继承 stdin；断开标准输入可避免外部控制台/播放器关闭时传播 EOF 或控制事件。
         .stdin(Stdio::null())
         .stdout(stdout)
@@ -163,9 +230,18 @@ fn start_backend(port: u16, logs_dir: &PathBuf) -> Result<Option<Child>, String>
         // 独立进程组降低外部播放器或父进程控制事件误伤后端的概率。
         cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
-    let child = cmd.spawn().map_err(|err| format!("启动后端失败: {}", err))?;
-    append_supervisor_log(logs_dir, &format!("started backend pid={} port={}", child.id(), port));
-    wait_for_backend(port)?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| format!("启动后端失败: {}", err))?;
+    append_supervisor_log(
+        logs_dir,
+        &format!("started backend pid={} port={}", child.id(), port),
+    );
+    if let Err(err) = wait_for_backend(port) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(err);
+    }
     Ok(Some(child))
 }
 
@@ -183,7 +259,10 @@ fn ensure_backend_running(runtime: &BackendRuntime) -> Result<(), String> {
             Ok(None) if health_check(runtime.port) => return Ok(()),
             Ok(None) => {
                 // 子进程仍存在但健康检查失败时，先清理再重启，避免前端长期卡在 Failed to fetch。
-                append_supervisor_log(&runtime.logs_dir, "backend process alive but health check failed; restarting");
+                append_supervisor_log(
+                    &runtime.logs_dir,
+                    "backend process alive but health check failed; restarting",
+                );
                 if let Some(mut stale_child) = guard.take() {
                     let _ = stale_child.kill();
                     let _ = stale_child.wait();
@@ -212,7 +291,7 @@ fn ensure_backend_running(runtime: &BackendRuntime) -> Result<(), String> {
         return Ok(());
     }
 
-    *guard = start_backend(runtime.port, &runtime.logs_dir)?;
+    *guard = start_backend(runtime.port, &runtime.logs_dir, &runtime.session_file)?;
     Ok(())
 }
 
@@ -225,6 +304,7 @@ fn stop_backend_runtime(runtime: &BackendRuntime) {
             let _ = child.wait();
         }
     }
+    let _ = std::fs::remove_file(&runtime.session_file);
 }
 
 fn stop_backend(state: tauri::State<'_, BackendState>) {
@@ -240,7 +320,9 @@ pub fn run() {
         }
     };
     let logs_dir = backend_logs_dir().unwrap_or_else(|_| PathBuf::from("logs"));
-    let child = match start_backend(port, &logs_dir) {
+    let session_file = session_file_path(std::process::id());
+    let _ = std::fs::remove_file(&session_file);
+    let child = match start_backend(port, &logs_dir, &session_file) {
         Ok(child) => child,
         Err(err) => {
             eprintln!("{}", err);
@@ -251,6 +333,7 @@ pub fn run() {
         child: Mutex::new(child),
         port,
         logs_dir,
+        session_file,
         shutting_down: AtomicBool::new(false),
     });
     let watchdog_runtime = Arc::clone(&runtime);
@@ -258,7 +341,11 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(BackendState { runtime })
-        .invoke_handler(tauri::generate_handler![get_backend_port])
+        .invoke_handler(tauri::generate_handler![
+            get_backend_port,
+            get_backend_token,
+            open_web_ui
+        ])
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
                 stop_backend(window.state::<BackendState>());
@@ -281,8 +368,34 @@ pub fn run() {
     });
 
     app.run(|app_handle, event| {
-        if matches!(event, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) {
+        if matches!(
+            event,
+            tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+        ) {
             stop_backend(app_handle.state::<BackendState>());
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{normalize_session_token, session_file_path};
+
+    #[test]
+    fn session_token_requires_minimum_entropy_length() {
+        assert!(normalize_session_token("short").is_none());
+        assert_eq!(
+            normalize_session_token(&format!("  {}  ", "x".repeat(32))),
+            Some("x".repeat(32))
+        );
+    }
+
+    #[test]
+    fn session_file_is_scoped_to_process() {
+        let path = session_file_path(4242);
+        assert_eq!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("videosubtitle-session-4242.token")
+        );
+    }
 }

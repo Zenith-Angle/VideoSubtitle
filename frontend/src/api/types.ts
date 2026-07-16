@@ -18,7 +18,8 @@ export interface HealthResponse {
 }
 
 export interface SubtitleTaskRequest {
-  input_path: string;
+  input_path?: string;
+  upload_id?: string;
   output_dir?: string;
   kind: TaskKind;
   source_language: string;
@@ -28,6 +29,20 @@ export interface SubtitleTaskRequest {
   asr_model: string;
   translation_profile: string;
   fallback_chain: string[];
+}
+
+export interface UploadRecord {
+  upload_id: string;
+  original_name: string;
+  size: number;
+  kind: Exclude<TaskKind, "batch">;
+}
+
+export interface TaskArtifact {
+  kind: "original" | "translated";
+  basename: string;
+  size: number;
+  download_url: string;
 }
 
 export interface TaskRecord {
@@ -48,6 +63,9 @@ export interface TaskRecord {
   output_path?: string;
   created_at?: string;
   updated_at?: string;
+  warnings?: string[];
+  processing_summary?: Record<string, unknown>;
+  artifacts?: TaskArtifact[];
 }
 
 export interface LogEntry {
@@ -75,6 +93,7 @@ export interface LlmProfile {
   api?: string;
   model?: string;
   api_key?: string;
+  api_key_configured?: boolean;
   base_url?: string;
   region?: string;
   thinking?: "enabled" | "disabled" | "";
@@ -113,6 +132,21 @@ export interface AppConfig {
     context_after?: number;
     context_strategy?: string;
     max_retries?: number;
+    subtitle_planning?: {
+      enabled: boolean;
+      preprocess_enabled: boolean;
+      postprocess_enabled: boolean;
+      predictive_completion: boolean;
+      repair_threshold?: number;
+      completion_threshold?: number;
+      predictive_threshold?: number;
+      max_expansion_ratio?: number;
+      min_gap_ms?: number;
+      min_duration_ms?: number;
+      suspicious_short_duration_ms?: number;
+      max_window_cues?: number;
+      merge_candidate_gap_cues?: number;
+    };
   };
   llm_profiles: LlmProfile[];
 }

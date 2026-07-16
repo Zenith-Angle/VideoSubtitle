@@ -60,12 +60,13 @@ def test_validator_rejects_large_japanese_kana_residue(config_manager) -> None:
     assert service._validate_and_align(batch, raw) == {1: "ゆうださんはまだここにいます"}
 
 
-def test_validator_falls_back_to_source_for_empty_translation(config_manager) -> None:
+def test_validator_rejects_empty_translation_without_source_fallback(config_manager) -> None:
     service = TranslationService(config_manager)
     batch = [SubtitleSegment(1, 0, 1, "原文")]
     raw = type("Raw", (), {"translations": [""]})()
 
-    assert service._validate_and_align(batch, raw) == {1: "原文"}
+    with pytest.raises(ValueError, match="译文为空"):
+        service._validate_and_align(batch, raw)
 
 
 def test_client_model_namespace_includes_segment_signature(config_manager) -> None:
@@ -78,6 +79,36 @@ def test_client_model_namespace_includes_segment_signature(config_manager) -> No
 
     assert first != second
     assert "segments=" in first
+
+
+def test_client_model_identity_tracks_semantics_without_api_key(config_manager) -> None:
+    service = TranslationService(config_manager)
+    options = service._options()
+    segment = [SubtitleSegment(1, 0, 1, "A")]
+
+    class Config:
+        model = "model-a"
+        base_url = "https://example.test"
+        system_prompt = "prompt-a"
+        api_key = "secret-a"
+
+    item = type("Client", (), {"name": "openai", "config": Config()})()
+    client = type("Client", (), {"clients": [item]})()
+
+    first = service._client_model(
+        client, options, segment, source_lang="en", glossary={"A": "甲"}
+    )
+    item.config.api_key = "secret-b"
+    same_without_key = service._client_model(
+        client, options, segment, source_lang="en", glossary={"A": "甲"}
+    )
+    changed = service._client_model(
+        client, options, segment, source_lang="en", target_language="zh-tw", glossary={"A": "甲"}
+    )
+
+    assert first == same_without_key
+    assert first != changed
+    assert "secret-a" not in first
 
 
 def test_build_batches_can_keep_whole_file_when_char_limit_disabled(config_manager) -> None:

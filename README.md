@@ -21,6 +21,7 @@ VideoSubtitle 是一个本地优先的字幕生成与翻译桌面工作台。它
 - **可选翻译**：可关闭“是否翻译”，只生成整理后的原文字幕。
 - **多翻译 Profile**：支持主翻译与 fallback 链，LLM Profile 单独保存生效。
 - **本地配置安全边界**：本机 `release/config.json` 可保留 API Key；公开发布包需要单独脱敏。
+- **会话隔离与密钥脱敏**：REST/WS 使用进程级会话，配置读取只返回密钥掩码。
 
 ## Tech Stack
 
@@ -65,6 +66,7 @@ VideoSubtitle 解决的是一个具体的本地字幕流水线问题：
 
 ```powershell
 pip install -r requirements.txt
+$env:VIDEOSUBTITLE_SESSION_TOKEN = [guid]::NewGuid().ToString("N")
 python -m video_subtitle.main
 ```
 
@@ -78,8 +80,11 @@ http://127.0.0.1:18923
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:18923/api/health
-Invoke-RestMethod http://127.0.0.1:18923/api/config/asr/engines
+$headers = @{ "X-VideoSubtitle-Token" = $env:VIDEOSUBTITLE_SESSION_TOKEN }
+Invoke-RestMethod http://127.0.0.1:18923/api/config/asr/engines -Headers $headers
 ```
+
+桌面版会自动创建随机会话凭据，并通过 Tauri command 交给前端；凭据不会进入 URL、日志或发布产物。浏览器开发模式和后端托管的同源页面通过受限 session bootstrap 建立会话。除健康检查外，REST 和 WebSocket 都需要有效会话。
 
 ### Run Frontend In Development
 
@@ -172,6 +177,7 @@ release/config.json
 - `.env*`、`models/`、`release/embedded-python/`、`cache/`、`logs/` 默认被忽略。
 - 对外发布 portable 包前，应复制一份独立发布目录并清空 `api_key` 等字段。
 - 默认配置中的 API Key 为空，公开仓库不包含个人凭证。
+- 配置读取接口只返回 API Key 掩码；未修改的掩码在保存时会保留本机真实密钥。
 
 ## Supported Inputs
 
@@ -183,6 +189,18 @@ release/config.json
 | Batch | Directory containing supported files |
 
 实际解码能力取决于本机 `ffmpeg` 构建支持。
+
+## LLM Subtitle Planning
+
+影片字幕会在翻译前后各运行一次可选的 LLM 规划：
+
+- 翻译前合并 ASR 切碎的词句、按对白语义拆分长句，并对高置信残句做受控补全。
+- 翻译后整理中文断句、短语气词、日文残留和异常长字幕。
+- LLM 只返回文本编辑与分段计划；时间轴由本地代码按整数毫秒计算，不能越过来源字幕区间或侵占下一条字幕。
+- `repair`、上下文 `completion` 和纯预测 `completion` 使用不同置信门槛。低置信建议保留在任务警告中，不会静默覆盖原文。
+- 规划只支持 OpenAI-compatible 和 Ollama Profile。只有本地 CT2/Google/Microsoft/MyMemory 时会保留确定性整理结果，并在任务中报告降级。
+
+开关位于设置页的“LLM 字幕整理”“翻译前规划”“翻译后整理”和“预测补全残句”。详细阈值保存在 `translation.subtitle_planning`。
 
 ## Development
 
@@ -199,6 +217,13 @@ cd frontend
 npm exec tsc -- --noEmit
 ```
 
+Run frontend tests:
+
+```powershell
+cd frontend
+npm run test
+```
+
 Build frontend:
 
 ```powershell
@@ -206,14 +231,41 @@ cd frontend
 npm run build
 ```
 
+Run release source checks without touching release artifacts:
+
+```powershell
+python scripts/validate_release_source.py
+```
+
+Evaluate an SRT without changing it:
+
+```powershell
+python scripts/evaluate_subtitle_quality.py .\example.srt --target-language zh
+```
+
+Compare a regenerated subtitle with a fixed baseline and fail on measurable regressions:
+
+```powershell
+python scripts/evaluate_subtitle_quality.py .\candidate.srt --baseline .\baseline.srt --target-language zh --fail-if-worse
+```
+
+Build a sanitized public package from the local release with an allowlist and secret scan:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_public_release.ps1 -Force
+```
+
+The public package is written only under `artifacts/`; local `config.json`, cache and logs are never copied.
+
+`requirements-runtime.txt` 定义 portable 包的核心运行能力。SenseVoice/FunASR 和 WhisperX 是可选 provider；只有对应依赖和模型资产都存在时，模型状态页才会报告可用。
+
 ## Release Notes
 
 当前公开版本：`0.1.2`
 
 - 支持常见音频格式直接输入。
 - 支持 `.m4s` 音频任务推断。
-- 设置页普通配置即时生效。
-- LLM Profile 草稿需要显式保存。
+- 设置页使用显式保存，失败时保留草稿并显示错误。
 - 新增“是否翻译”开关。
 - 公开 Release 使用独立脱敏 portable 包。
 

@@ -6,8 +6,11 @@ from video_subtitle.infra.errors import ProviderError, ProviderUnavailableError,
 from video_subtitle.infra.models import TranslationRequest, TranslationResponse
 from video_subtitle.infra.translation_clients import (
     FallbackTranslationClient,
+    GoogleTranslateClient,
+    GoogleTranslateConfig,
     OpenAICompatibleClient,
     OpenAICompatibleConfig,
+    TranslationIntegrityError,
     _format_numbered_prompt,
     _parse_numbered_response,
 )
@@ -36,10 +39,22 @@ def test_parse_numbered_response_accepts_dot_and_ideographic_comma() -> None:
     assert _parse_numbered_response(content, 2) == ["你好", "世界"]
 
 
-def test_parse_numbered_response_fills_missing_items() -> None:
+def test_parse_numbered_response_rejects_missing_items() -> None:
     content = "1. 你好\n3. 再见"
 
-    assert _parse_numbered_response(content, 3) == ["你好", "", "再见"]
+    with pytest.raises(TranslationIntegrityError, match="缺失编号"):
+        _parse_numbered_response(content, 3)
+
+
+def test_parse_numbered_response_reorders_and_rejects_duplicate_or_out_of_range() -> None:
+    assert _parse_numbered_response("2. 世界\n1、你好", 2) == ["你好", "世界"]
+
+    with pytest.raises(TranslationIntegrityError, match="重复编号"):
+        _parse_numbered_response("1. 你好\n1. 您好", 2)
+    with pytest.raises(TranslationIntegrityError, match="越界编号"):
+        _parse_numbered_response("1. 你好\n3. 再见", 2)
+    with pytest.raises(TranslationIntegrityError, match="译文为空"):
+        _parse_numbered_response("1. ", 1)
 
 
 def test_format_numbered_prompt_includes_glossary_context_and_items() -> None:
@@ -94,6 +109,44 @@ def test_fallback_client_rejects_wrong_translation_count() -> None:
 
     with pytest.raises(ProviderError, match="所有翻译 fallback 均失败"):
         client.translate_batch(TranslationRequest(texts=["a", "b"]))
+
+
+def test_fallback_client_switches_after_empty_translation() -> None:
+    bad = FakeClient("bad", response=TranslationResponse([""], provider="bad"))
+    good = FakeClient("good", response=TranslationResponse(["好的"], provider="good"))
+    client = FallbackTranslationClient([bad, good])
+
+    response = client.translate_batch(TranslationRequest(texts=["hello"]))
+
+    assert response.translations == ["好的"]
+    assert [attempt.ok for attempt in client.last_attempts] == [False, True]
+
+
+def test_google_client_rejects_position_count_and_empty(monkeypatch) -> None:
+    class FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def __init__(self, payload):
+            self.payload = payload
+
+        def json(self):
+            return self.payload
+
+    client = GoogleTranslateClient(GoogleTranslateConfig(api_key="test"))
+    monkeypatch.setattr(
+        "video_subtitle.infra.translation_clients.httpx.post",
+        lambda *args, **kwargs: FakeResponse({"data": {"translations": [{"translatedText": "好"}]}}),
+    )
+    with pytest.raises(TranslationIntegrityError, match="数量不匹配"):
+        client.translate_batch(TranslationRequest(texts=["a", "b"]))
+
+    monkeypatch.setattr(
+        "video_subtitle.infra.translation_clients.httpx.post",
+        lambda *args, **kwargs: FakeResponse({"data": {"translations": [{"translatedText": ""}]}}),
+    )
+    with pytest.raises(TranslationIntegrityError, match="译文为空"):
+        client.translate_batch(TranslationRequest(texts=["a"]))
 
 
 def test_fallback_client_does_not_swallow_interrupts() -> None:

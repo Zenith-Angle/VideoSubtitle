@@ -60,9 +60,15 @@ try {
         if (Test-Path (Join-Path $frontendDir "package.json")) {
             Push-Location $frontendDir
             try {
+                if (-not $SkipInstall) {
+                    & npm ci
+                    if ($LASTEXITCODE -ne 0) {
+                        throw "npm ci failed"
+                    }
+                }
                 if (-not $SkipTauri) {
                     Write-Host "Building frontend + Tauri exe..."
-                    & npx tauri build 2>&1
+                    & npx tauri build --ci -- --locked 2>&1
                     if ($LASTEXITCODE -ne 0) {
                         throw "Tauri build failed"
                     }
@@ -75,7 +81,7 @@ try {
                 }
                 else {
                     Write-Host "Building frontend only..."
-                    & npx vite build 2>&1
+                    & npm run build 2>&1
                     if ($LASTEXITCODE -ne 0) {
                         throw "Frontend build failed"
                     }
@@ -95,6 +101,9 @@ try {
 
     # 2. 检查模型
     & $Python .\scripts\check_model_assets.py --model-dir .\models
+    if ($LASTEXITCODE -ne 0) {
+        throw "Model asset validation failed"
+    }
 
     # 3. 准备嵌入式 Python 后端
     $prepareArgs = @(
@@ -115,6 +124,9 @@ try {
         $prepareArgs += "-Force"
     }
     & powershell @prepareArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "Embedded Python preparation failed"
+    }
 }
 finally {
     Pop-Location

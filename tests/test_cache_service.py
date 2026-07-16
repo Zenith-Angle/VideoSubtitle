@@ -2,7 +2,13 @@ from __future__ import annotations
 
 import json
 
-from video_subtitle.services.cache_service import CheckpointStore, TranslationCache, apply_translations
+from video_subtitle.services.cache_service import (
+    CheckpointStore,
+    TranslationCache,
+    apply_translations,
+    canonical_translation_identity,
+    identity_namespace,
+)
 from video_subtitle.domain.models import SubtitleSegment
 
 
@@ -18,6 +24,61 @@ def test_translation_cache_key_includes_glossary_and_model(tmp_path) -> None:
 
     cache.set(key_a, "hello", "你好", "en", "zh", "model-a")
     assert cache.get(key_a) == "你好"
+
+
+def test_translation_cache_identity_includes_prompt_style_chain_and_target_without_key(tmp_path) -> None:
+    cache = TranslationCache(tmp_path)
+    chain = [{"provider": "openai", "model": "m", "api_key": "secret-a"}]
+    base = cache.key(
+        "hello", "en", "zh", {"Alice": "爱丽丝"}, "model-a",
+        prompt="prompt-a", style="natural", provider_chain=chain,
+        endpoint="https://example.test", strategy="strategy-a",
+    )
+    assert base != cache.key(
+        "hello", "en", "zh", {"Alice": "爱丽丝"}, "model-a",
+        prompt="prompt-b", style="natural", provider_chain=chain,
+        endpoint="https://example.test", strategy="strategy-a",
+    )
+    assert base != cache.key(
+        "hello", "en", "zh-tw", {"Alice": "爱丽丝"}, "model-a",
+        prompt="prompt-a", style="natural", provider_chain=chain,
+        endpoint="https://example.test", strategy="strategy-a",
+    )
+    assert base != cache.key(
+        "hello", "en", "zh", {"Alice": "爱丽丝"}, "model-a",
+        prompt="prompt-a", style="natural", provider_chain=[*chain, {"provider": "local_ct2"}],
+        endpoint="https://example.test", strategy="strategy-a",
+    )
+    assert base == cache.key(
+        "hello", "en", "zh", {"Alice": "爱丽丝"}, "model-a",
+        prompt="prompt-a", style="natural",
+        provider_chain=[{"provider": "openai", "model": "m", "api_key": "secret-b"}],
+        endpoint="https://example.test", strategy="strategy-a",
+    )
+
+
+def test_checkpoint_identity_normalizes_glossary_and_excludes_api_key() -> None:
+    identity_a = canonical_translation_identity(
+        source_signature="segments-a",
+        source_lang="en",
+        target_lang="zh",
+        glossary={"B": "二", "A": "一"},
+        prompt="prompt",
+        provider_chain=[{"provider": "openai", "api_key": "secret-a"}],
+        strategy="strategy",
+    )
+    identity_b = canonical_translation_identity(
+        source_signature="segments-a",
+        source_lang="en",
+        target_lang="zh",
+        glossary={"A": "一", "B": "二"},
+        prompt="prompt",
+        provider_chain=[{"provider": "openai", "api_key": "secret-b"}],
+        strategy="strategy",
+    )
+
+    assert identity_namespace(identity_a) == identity_namespace(identity_b)
+    assert "secret-a" not in identity_namespace(identity_a)
 
 
 def test_translation_cache_ignores_corrupt_entries(tmp_path) -> None:

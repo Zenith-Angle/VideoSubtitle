@@ -1,9 +1,46 @@
 from __future__ import annotations
 
 from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 
 from video_subtitle.services.audio_service import AudioService
+
+
+def test_media_probe_hides_console_window_on_windows(monkeypatch, config_manager) -> None:
+    captured: dict[str, object] = {}
+
+    class Process:
+        returncode = 0
+
+        def poll(self):
+            return 0
+
+        def communicate(self, timeout=None):
+            return "ok", ""
+
+    def fake_popen(cmd, **kwargs):
+        captured.update(kwargs)
+        return Process()
+
+    monkeypatch.setattr("video_subtitle.services.audio_service.os.name", "nt")
+    monkeypatch.setattr("video_subtitle.services.audio_service.subprocess.CREATE_NO_WINDOW", 0x08000000, raising=False)
+    monkeypatch.setattr("video_subtitle.services.audio_service.subprocess.Popen", fake_popen)
+
+    result = AudioService(config_manager)._run_media_probe(["ffprobe", "demo.wav"])
+
+    assert result.stdout == "ok"
+    assert captured["creationflags"] == 0x08000000
+
+
+def test_media_probe_drains_stderr_larger_than_pipe_capacity(config_manager) -> None:
+    result = AudioService(config_manager)._run_media_probe(
+        [sys.executable, "-c", "import sys; sys.stderr.write('x' * 262144); print('ok')"]
+    )
+
+    assert result.stdout.strip() == "ok"
+    assert len(result.stderr) == 262144
 
 
 def test_prepare_audio_transcodes_without_video_stream_flag(monkeypatch, config_manager, tmp_path) -> None:

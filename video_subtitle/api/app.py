@@ -2,12 +2,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from video_subtitle.api import deps
 from video_subtitle.api.routes import batch, config, health, logs, models, tasks
+from video_subtitle.api.security import DEFAULT_ALLOWED_ORIGINS, SessionSecurity, is_session_bootstrap_allowed, require_http_session, resolve_session_token
 from video_subtitle.config.manager import ConfigManager
 
 
@@ -18,6 +20,7 @@ def _find_frontend_dir(app_root: Path) -> Path | None:
     其次查找发布日期（embedded-python 的同级 frontend 目录）。
     """
     candidates = [
+        app_root / "frontend" / "dist",
         app_root.parent / "frontend" / "dist",
         app_root.parent.parent / "frontend",
     ]
@@ -28,16 +31,41 @@ def _find_frontend_dir(app_root: Path) -> Path | None:
     return None
 
 
-def create_app(config_manager: ConfigManager) -> FastAPI:
+def create_app(
+    config_manager: ConfigManager,
+    *,
+    session_token: str | None = None,
+    allowed_origins: tuple[str, ...] = DEFAULT_ALLOWED_ORIGINS,
+) -> FastAPI:
     deps.init_state(config_manager)
     app = FastAPI(title="VideoSubtitle", version="0.1.2")
+    app.state.upload_store = deps.get_state().uploads
+    app.state.uploads = app.state.upload_store
+    app.state.session_security = SessionSecurity(
+        token=session_token or resolve_session_token(),
+        allowed_origins=allowed_origins,
+    )
+    app.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=["127.0.0.1", "localhost", "[::1]", "testserver"],
+    )
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_origins=list(allowed_origins),
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "X-VideoSubtitle-Token", "X-VideoSubtitle-Filename"],
     )
+    app.middleware("http")(require_http_session)
+
+    @app.get("/api/session", include_in_schema=False)
+    def bootstrap_session(request: Request, response: Response) -> dict[str, str]:
+        security: SessionSecurity = request.app.state.session_security
+        if not is_session_bootstrap_allowed(request, security):
+            raise HTTPException(status_code=403, detail="Session bootstrap not allowed")
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+        return {"token": security.token}
     app.include_router(health.router)
     app.include_router(tasks.router, prefix="/api")
     app.include_router(batch.router, prefix="/api")

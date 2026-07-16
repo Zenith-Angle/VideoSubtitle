@@ -15,6 +15,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+dev = [
+    "pytest>=8",
+]
 asr = [
     "faster-whisper>=1.0",
     "funasr>=1.1",

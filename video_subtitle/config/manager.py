@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ def _deep_merge(base: dict[str, Any], update: dict[str, Any]) -> dict[str, Any]:
 class ConfigManager:
     def __init__(self, paths: AppPaths):
         self.paths = paths
+        self._lock = threading.RLock()
         self._config = self._load()
 
     @staticmethod
@@ -59,21 +61,28 @@ class ConfigManager:
         return normalized
 
     def reload(self) -> dict[str, Any]:
-        self._config = self._load()
-        return self.get()
+        with self._lock:
+            self._config = self._load()
+            return copy.deepcopy(self._config)
 
     def get(self) -> dict[str, Any]:
-        return copy.deepcopy(self._config)
+        with self._lock:
+            return copy.deepcopy(self._config)
 
     def update(self, patch: dict[str, Any]) -> dict[str, Any]:
-        self._config = self._normalize_config(
-            _deep_merge(self._config, patch),
-            set(patch.get("asr", {})) if isinstance(patch.get("asr"), dict) else set(),
-        )
-        self.save()
-        return self.get()
+        with self._lock:
+            self._config = self._normalize_config(
+                _deep_merge(self._config, patch),
+                set(patch.get("asr", {})) if isinstance(patch.get("asr"), dict) else set(),
+            )
+            self._save_unlocked()
+            return copy.deepcopy(self._config)
 
     def save(self) -> None:
+        with self._lock:
+            self._save_unlocked()
+
+    def _save_unlocked(self) -> None:
         self.paths.ensure_parent_dirs()
         tmp = self.paths.config_file.with_suffix(".json.tmp")
         tmp.write_text(
@@ -83,19 +92,19 @@ class ConfigManager:
         tmp.replace(self.paths.config_file)
 
     def model_dir(self) -> Path:
-        value = self._config.get("paths", {}).get("model_dir")
+        value = self.get().get("paths", {}).get("model_dir")
         path = self.paths.resolve_runtime_path(value, "models")
         return path
 
     def cache_dir(self) -> Path:
         # 生产验证脚本需要隔离翻译缓存，避免历史 checkpoint 让“在线翻译”被误判为已执行。
-        value = os.environ.get("VIDEOSUBTITLE_CACHE_DIR") or self._config.get("paths", {}).get("cache_dir")
+        value = os.environ.get("VIDEOSUBTITLE_CACHE_DIR") or self.get().get("paths", {}).get("cache_dir")
         path = self.paths.resolve_runtime_path(value, "cache")
         path.mkdir(parents=True, exist_ok=True)
         return path
 
     def ffmpeg_path(self) -> str:
-        return str(self._config.get("paths", {}).get("ffmpeg_path") or "ffmpeg")
+        return str(self.get().get("paths", {}).get("ffmpeg_path") or "ffmpeg")
 
     def ffprobe_path(self) -> str:
         ffmpeg = self.ffmpeg_path()
@@ -106,29 +115,34 @@ class ConfigManager:
         return "ffprobe"
 
     def llm_profiles(self) -> dict[str, Any]:
-        return self._config.setdefault("llm", {}).setdefault("profiles", {})
+        with self._lock:
+            return copy.deepcopy(self._config.setdefault("llm", {}).setdefault("profiles", {}))
 
     def fallback_chain(self) -> list[str]:
-        return list(self._config.setdefault("llm", {}).setdefault("fallback_chain", []))
+        with self._lock:
+            return list(self._config.setdefault("llm", {}).setdefault("fallback_chain", []))
 
     def set_fallback_chain(self, chain: list[str]) -> dict[str, Any]:
-        self._config.setdefault("llm", {})["fallback_chain"] = chain
-        self.save()
-        return self.get()
+        with self._lock:
+            self._config.setdefault("llm", {})["fallback_chain"] = list(chain)
+            self._save_unlocked()
+            return copy.deepcopy(self._config)
 
     def upsert_profile(self, name: str, profile: dict[str, Any]) -> dict[str, Any]:
-        self.llm_profiles()[name] = profile
-        self.save()
-        return self.get()
+        with self._lock:
+            self._config.setdefault("llm", {}).setdefault("profiles", {})[name] = copy.deepcopy(profile)
+            self._save_unlocked()
+            return copy.deepcopy(self._config)
 
     def delete_profile(self, name: str) -> bool:
-        profiles = self.llm_profiles()
-        existed = name in profiles
-        profiles.pop(name, None)
-        chain = [item for item in self.fallback_chain() if item != name]
-        self._config.setdefault("llm", {})["fallback_chain"] = chain
-        self.save()
-        return existed
+        with self._lock:
+            profiles = self._config.setdefault("llm", {}).setdefault("profiles", {})
+            existed = name in profiles
+            profiles.pop(name, None)
+            chain = [item for item in self._config.setdefault("llm", {}).setdefault("fallback_chain", []) if item != name]
+            self._config.setdefault("llm", {})["fallback_chain"] = chain
+            self._save_unlocked()
+            return existed
 
     def asr_models(self) -> dict[str, Any]:
         model_dir = self.model_dir()

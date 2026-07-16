@@ -83,6 +83,33 @@ def test_normalize_segments_prioritizes_non_overlapping_when_gap_is_too_tight() 
     assert normalized[0].end - normalized[0].start >= 0.5
 
 
+def test_normalize_segments_caps_short_text_without_consuming_following_timeline() -> None:
+    service = SubtitleService()
+    segments = [
+        SubtitleSegment(1, 0.0, 20.0, "啊", "zh"),
+        SubtitleSegment(2, 20.2, 22.2, "下一句", "zh"),
+    ]
+
+    normalized = service.normalize_segments(segments)
+
+    assert normalized[0].text == "啊"
+    assert normalized[0].end - normalized[0].start <= 2.0
+    assert normalized[0].end < normalized[1].start
+
+
+def test_normalize_segments_preserves_stable_source_ids_when_reindexing() -> None:
+    service = SubtitleService()
+    segments = [
+        SubtitleSegment(10, 0.0, 0.3, "短句", "ja"),
+        SubtitleSegment(20, 0.32, 2.0, "后续", "ja"),
+    ]
+
+    normalized = service.normalize_segments(segments)
+
+    assert normalized[0].index == 1
+    assert normalized[0].source_ids == (10, 20)
+
+
 def test_cleaned_srt_path_uses_non_overwriting_sidecar_name(tmp_path) -> None:
     source = tmp_path / "movie_JP.srt"
 
