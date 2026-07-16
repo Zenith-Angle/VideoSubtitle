@@ -284,7 +284,14 @@ def test_run_subtitle_applies_pre_and_post_llm_planning(monkeypatch, config_mana
     stages: list[str] = []
     translated_source: list[str] = []
 
-    def fake_plan(self, stage, segments, callbacks=None, check_interrupt=None):
+    def fake_plan(
+        self,
+        stage,
+        segments,
+        callbacks=None,
+        check_interrupt=None,
+        progress_callback=None,
+    ):
         stages.append(stage)
         if stage == "pre":
             planned = [SubtitleSegment(1, 0.0, 2.0, "こんにちはー", "ja", source_ids=(1, 2, 3))]
