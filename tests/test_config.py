@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import json
 
 from video_subtitle.config.manager import ConfigManager
+from video_subtitle.config.paths import AppPaths
 
 
 def test_default_config_uses_project_models(config_manager: ConfigManager) -> None:
@@ -11,7 +13,7 @@ def test_default_config_uses_project_models(config_manager: ConfigManager) -> No
     assert config_manager.model_dir() == config_manager.paths.app_root / "models"
     assert cfg["asr"]["preset"] == "large-v3-turbo"
     assert cfg["asr"]["model"] == "large-v3-turbo"
-    assert cfg["llm"]["fallback_chain"] == ["deepseek_flash", "local_ct2_nllb"]
+    assert cfg["llm"]["fallback_chain"] == ["deepseek_flash"]
     assert set(cfg["llm"]["profiles"]) == {"deepseek_flash", "local_ct2_nllb"}
     assert cfg["llm"]["profiles"]["deepseek_flash"]["provider"] == "openai-completions"
     assert cfg["llm"]["profiles"]["deepseek_flash"]["api"] == "openai-completions"
@@ -56,3 +58,24 @@ def test_old_asr_engine_model_config_maps_to_preset(config_manager: ConfigManage
     assert cfg["asr"]["preset"] == "whisperx-silero-optimized"
     assert cfg["asr"]["engine"] == "whisperx"
     assert cfg["asr"]["model"] == "large-v3-turbo"
+
+
+def test_legacy_default_nllb_fallback_is_removed_on_load(tmp_path) -> None:
+    config_file = tmp_path / "config.json"
+    config_file.write_text(
+        json.dumps(
+            {
+                "llm": {"fallback_chain": ["deepseek_flash", "local_ct2_nllb"]},
+                "translation": {
+                    "primary_profile": "deepseek_flash",
+                    "fallback_chain": ["local_ct2_nllb"],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    cfg = ConfigManager(AppPaths(app_root=tmp_path, config_file=config_file)).get()
+
+    assert cfg["llm"]["fallback_chain"] == ["deepseek_flash"]
+    assert cfg["translation"]["fallback_chain"] == []

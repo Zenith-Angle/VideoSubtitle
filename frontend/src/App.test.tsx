@@ -17,6 +17,13 @@ const actions = {
   clearLogs: vi.fn(),
   refresh: vi.fn(),
 };
+const testConfig = {
+  ...defaultConfig,
+  translation: {
+    ...defaultConfig.translation,
+    fallback_chain: ["local_ct2_nllb"],
+  },
+};
 
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: () => Promise.resolve(() => undefined) }),
@@ -24,7 +31,7 @@ vi.mock("@tauri-apps/api/webview", () => ({
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("./hooks/useBackend", () => ({
   useBackend: () => ({
-    config: defaultConfig,
+    config: testConfig,
     health: { status: "online" },
     tasks: [],
     logs: [],

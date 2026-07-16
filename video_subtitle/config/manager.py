@@ -12,6 +12,24 @@ from video_subtitle.infra.model_assets import ASR_PRESET_ORDER, asr_config_for_p
 from .paths import AppPaths
 
 
+LEGACY_AUTOMATIC_TRANSLATION_CHAIN = ["deepseek_flash", "local_ct2_nllb"]
+
+
+def _migrate_legacy_quality_fallback(config: dict[str, Any]) -> dict[str, Any]:
+    migrated = copy.deepcopy(config)
+    llm = migrated.get("llm")
+    if isinstance(llm, dict) and llm.get("fallback_chain") == LEGACY_AUTOMATIC_TRANSLATION_CHAIN:
+        llm["fallback_chain"] = ["deepseek_flash"]
+    translation = migrated.get("translation")
+    if (
+        isinstance(translation, dict)
+        and translation.get("primary_profile", "deepseek_flash") == "deepseek_flash"
+        and translation.get("fallback_chain") == ["local_ct2_nllb"]
+    ):
+        translation["fallback_chain"] = []
+    return migrated
+
+
 def _deep_merge(base: dict[str, Any], update: dict[str, Any]) -> dict[str, Any]:
     merged = copy.deepcopy(base)
     for key, value in update.items():
@@ -37,7 +55,9 @@ class ConfigManager:
         default = self.default_config()
         if not self.paths.config_file.exists():
             return self._normalize_config(default, set(default.get("asr", {})))
-        user_config = json.loads(self.paths.config_file.read_text(encoding="utf-8"))
+        user_config = _migrate_legacy_quality_fallback(
+            json.loads(self.paths.config_file.read_text(encoding="utf-8"))
+        )
         return self._normalize_config(
             _deep_merge(default, user_config),
             set(user_config.get("asr", {})) if isinstance(user_config.get("asr"), dict) else set(),

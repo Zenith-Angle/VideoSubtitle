@@ -42,7 +42,7 @@ export const defaultConfig: AppConfig = {
     source_language: "auto",
     target_language: "zh",
     primary_profile: "deepseek_flash",
-    fallback_chain: ["local_ct2_nllb"],
+    fallback_chain: [],
     batch_size: 512,
     max_batch_chars: 0,
     context_before: 24,
