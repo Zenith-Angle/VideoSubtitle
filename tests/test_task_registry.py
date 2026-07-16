@@ -95,6 +95,24 @@ def test_task_registry_marks_finished(monkeypatch, config_manager, tmp_path) -> 
     assert task.messages[-1]["type"] == "finished"
 
 
+def test_video_task_passes_explicit_source_language_to_asr(monkeypatch, config_manager, tmp_path) -> None:
+    captured: dict[str, object] = {}
+    output = tmp_path / "movie.srt"
+
+    def fake_run_video(self, video_path, glossary, callbacks):
+        captured["asr"] = self.asr_config_override
+        return TaskResult(None, output, "ja", 1, 0.01)
+
+    monkeypatch.setattr("video_subtitle.services.task_service.TaskService.run_video", fake_run_video)
+    source = tmp_path / "movie.mp4"
+    source.write_bytes(b"video")
+
+    task = TaskRegistry(config_manager).create(source, InputType.VIDEO, source_lang="ja")
+    task.thread.join(timeout=2)
+
+    assert captured["asr"] == {"language": "ja"}
+
+
 def test_task_registry_preserves_pause_state_on_interruption(monkeypatch, config_manager, tmp_path) -> None:
     def fake_run_subtitle(self, subtitle_path, source_lang, glossary, callbacks):
         callbacks.pause()
@@ -195,6 +213,7 @@ def test_run_subtitle_writes_cleaned_sidecar_before_translation(monkeypatch, con
     captured = {}
 
     def fake_translate(self, source_path, segments, source_lang, glossary, callbacks):
+        self.selected_model = "actual-provider-model"
         captured["source_path"] = source_path
         captured["count"] = len(segments)
         captured["durations"] = [segment.end - segment.start for segment in segments]
@@ -216,6 +235,7 @@ def test_run_subtitle_writes_cleaned_sidecar_before_translation(monkeypatch, con
     assert captured["count"] == 3
     assert all(duration <= 7.0 for duration in captured["durations"])
     assert "译文1" in result.chinese_srt.read_text(encoding="utf-8")
+    assert result.selected_translation_model == "actual-provider-model"
 
 
 def test_run_subtitle_skips_translation_when_disabled(monkeypatch, config_manager, tmp_path) -> None:
@@ -274,6 +294,18 @@ def test_run_subtitle_applies_pre_and_post_llm_planning(monkeypatch, config_mana
     from video_subtitle.domain.models import SubtitleSegment
     from video_subtitle.services.subtitle_planning_service import SubtitlePlanningResult
 
+    config_manager.update(
+        {
+            "translation": {
+                "subtitle_planning": {
+                    "enabled": True,
+                    "preprocess_enabled": True,
+                    "postprocess_enabled": True,
+                }
+            }
+        }
+    )
+
     source = tmp_path / "planned_JP.srt"
     source.write_text(
         "1\n00:00:00,000 --> 00:00:05,000\nこん\n\n"
@@ -328,6 +360,18 @@ def test_run_subtitle_applies_pre_and_post_llm_planning(monkeypatch, config_mana
 
 def test_run_subtitle_uses_real_planner_contract_with_fake_completion(monkeypatch, config_manager, tmp_path) -> None:
     from video_subtitle.infra.completion_clients import CompletionResponse
+
+    config_manager.update(
+        {
+            "translation": {
+                "subtitle_planning": {
+                    "enabled": True,
+                    "preprocess_enabled": True,
+                    "postprocess_enabled": True,
+                }
+            }
+        }
+    )
 
     source = tmp_path / "real-planner_JP.srt"
     source.write_text(

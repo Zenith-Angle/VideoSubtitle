@@ -17,6 +17,12 @@ def test_default_config_uses_project_models(config_manager: ConfigManager) -> No
     assert cfg["llm"]["profiles"]["deepseek_flash"]["api"] == "openai-completions"
     assert cfg["llm"]["profiles"]["deepseek_flash"]["thinking"] == "disabled"
     assert cfg["translation"]["enabled"] is True
+    assert cfg["translation"]["segmentation_mode"] == "conservative"
+    planning = cfg["translation"]["subtitle_planning"]
+    assert planning["enabled"] is False
+    assert planning["preprocess_enabled"] is False
+    assert planning["postprocess_enabled"] is False
+    assert planning["predictive_completion"] is False
 
 
 def test_concurrent_config_updates_do_not_lose_independent_keys(config_manager: ConfigManager) -> None:

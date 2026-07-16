@@ -98,6 +98,24 @@ def _timestamp_value_to_seconds(value: Any) -> tuple[float, float] | None:
     return start, end
 
 
+def _clip_segment_to_window(segment: AsrSegment, start: float, end: float) -> AsrSegment | None:
+    """Clamp model timestamps to the exact audio chunk that produced them."""
+
+    if end <= start:
+        return segment
+    clipped_start = max(start, min(end, segment.start))
+    clipped_end = max(start, min(end, segment.end))
+    if clipped_end <= clipped_start:
+        return None
+    return AsrSegment(
+        start=clipped_start,
+        end=clipped_end,
+        text=segment.text,
+        confidence=segment.confidence,
+        words=segment.words,
+    )
+
+
 def _probe_audio_duration(audio: Path) -> float | None:
     """读取音频总时长，用于不能流式回调的 ASR provider 展示真实时间进度。"""
 
@@ -321,7 +339,7 @@ class SenseVoiceProvider(AsrProvider):
             raise ProviderError(f"音频文件不存在：{audio}")
         model = self._load_model()
         duration = _probe_audio_duration(audio)
-        chunk_seconds = float(options.extra.get("progress_chunk_seconds") or options.extra.get("batch_size_s") or 60)
+        chunk_seconds = float(options.extra.get("progress_chunk_seconds") or 300)
         chunks = _split_audio_for_progress(audio, max(15.0, chunk_seconds))
         segments: list[AsrSegment] = []
         raw_count = 0
@@ -363,8 +381,13 @@ class SenseVoiceProvider(AsrProvider):
                     if timestamps and words:
                         parts = _split_words_by_time([str(word) for word in words], timestamps, chunk_start)
                         if parts:
-                            segments.extend(parts)
-                            timestamp_segments += len(parts)
+                            clipped_parts = [
+                                clipped
+                                for part in parts
+                                if (clipped := _clip_segment_to_window(part, chunk_start, chunk_end)) is not None
+                            ]
+                            segments.extend(clipped_parts)
+                            timestamp_segments += len(clipped_parts)
                             continue
 
                     value = item.get("value") or item.get("timestamp")
@@ -377,8 +400,14 @@ class SenseVoiceProvider(AsrProvider):
                         # 极端情况下 FunASR 可能缺少 timestamp；用相邻字幕推导占位时间，避免退化成 1 条巨段。
                         start_s = segments[-1].end + 0.02 if segments else chunk_start
                         end_s = start_s + min(6.0, max(0.5, len(text) / 8.0))
-                    segments.append(AsrSegment(start=start_s, end=max(end_s, start_s + 0.5), text=text))
-                    fallback_segments += 1
+                    fallback_segment = _clip_segment_to_window(
+                        AsrSegment(start=start_s, end=max(end_s, start_s + 0.5), text=text),
+                        chunk_start,
+                        chunk_end,
+                    )
+                    if fallback_segment is not None:
+                        segments.append(fallback_segment)
+                        fallback_segments += 1
                 if options.progress_callback and duration:
                     pct = max(1, min(99, int(chunk_end / duration * 100)))
                     options.progress_callback(

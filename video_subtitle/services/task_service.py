@@ -407,6 +407,14 @@ class TaskService:
 
         return bool(self._translation_config.get().get("translation", {}).get("enabled", True))
 
+    def _arrange_segments(self, segments: list[SubtitleSegment]) -> list[SubtitleSegment]:
+        mode = str(
+            self._translation_config.get().get("translation", {}).get("segmentation_mode", "conservative")
+        ).lower()
+        if mode == "legacy":
+            return self.subtitle.normalize_segments(segments)
+        return self.subtitle.conservative_segments(segments)
+
     def run_video(
         self,
         video_path: Path,
@@ -449,7 +457,7 @@ class TaskService:
             )
             self._pause_gate(callbacks)
             pre_plan = self._plan_subtitles("pre", segments, callbacks)
-            segments = self.subtitle.normalize_segments(pre_plan.segments)
+            segments = self._arrange_segments(pre_plan.segments)
             language = segments[0].language if segments else "auto"
             original_path = original_srt_path(media_path, language, output_dir=self.output_dir)
             callbacks.on_stage(TaskStage.WRITING_ORIGINAL, "正在写入原文字幕")
@@ -492,7 +500,7 @@ class TaskService:
         segments = self.subtitle.parse_srt(subtitle_path, source_lang)
         original_count = len(segments)
         pre_plan = self._plan_subtitles("pre", segments, callbacks)
-        segments = self.subtitle.normalize_segments(pre_plan.segments)
+        segments = self._arrange_segments(pre_plan.segments)
         language = segments[0].language if segments else source_lang or "auto"
         output_base = Path(self.output_dir) if self.output_dir else subtitle_path.parent
         cleaned_path = output_base / f"{normalize_subtitle_stem(subtitle_path.stem)}{language_suffix(language)}.srt"
@@ -581,6 +589,7 @@ class TaskService:
         )
         if len(translations) != len(segments):
             raise RuntimeError("中文字幕条数与原字幕条数不一致")
+        selected_translation_model = self._selected_translation_model()
         apply_translations(segments, translations)
         post_plan = self._plan_subtitles("post", segments, callbacks)
         segments = post_plan.segments
@@ -674,9 +683,15 @@ class TaskRegistry:
             upload_id=upload_id,
         )
         task.progress.status = TaskStatus.RUNNING
-        if input_type in {InputType.VIDEO, InputType.AUDIO} and (asr_preset or asr_engine or asr_model):
-            # 单任务请求只临时覆盖 ASR preset，不写入用户 config.json。
-            task_config_patch["asr"] = asr_config_for_preset(asr_preset, engine=asr_engine, model=asr_model)
+        if input_type in {InputType.VIDEO, InputType.AUDIO}:
+            asr_patch: dict[str, Any] = {}
+            if asr_preset or asr_engine or asr_model:
+                # 单任务请求只临时覆盖 ASR preset，不写入用户 config.json。
+                asr_patch.update(asr_config_for_preset(asr_preset, engine=asr_engine, model=asr_model))
+            if source_lang:
+                asr_patch["language"] = source_lang
+            if asr_patch:
+                task_config_patch["asr"] = asr_patch
         task.config_snapshot = copy.deepcopy(task_config_patch)
         service = TaskService(self.config, task_config_patch)
         logger.info(

@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from video_subtitle.domain.models import SubtitleSegment
+from video_subtitle.infra.models import TranslationResponse
 from video_subtitle.services.translation_service import TranslationService
 
 
@@ -153,3 +154,47 @@ def test_build_batches_respects_explicit_char_limit(config_manager) -> None:
 
     assert len(batches) > 1
     assert [segment.index for batch in batches for segment in batch] == [1, 2, 3, 4, 5]
+
+
+def test_translation_records_actual_provider_and_rejects_mixed_fallbacks(config_manager) -> None:
+    service = TranslationService(config_manager)
+    batch = [SubtitleSegment(1, 0, 1, "source")]
+    callbacks = DummyCallbacks()
+
+    class Client:
+        provider = "local_ct2"
+        model = "nllb"
+
+        def translate_batch(self, request, check_interrupt=None):
+            return TranslationResponse(["translated"], provider=self.provider, model=self.model)
+
+    client = Client()
+    result = service._translate_batch_with_retry(
+        client,
+        batch,
+        batch,
+        None,
+        service._options(),
+        callbacks,
+        "ja",
+        "zh",
+    )
+
+    assert result == {1: "translated"}
+    assert service.last_provider == "local_ct2"
+    assert service.last_model == "nllb"
+    assert service.selected_model == "nllb"
+
+    client.provider = "openai-completions"
+    client.model = "deepseek"
+    with pytest.raises(RuntimeError, match="翻译 provider 在同一任务中发生切换"):
+        service._translate_batch_with_retry(
+            client,
+            batch,
+            batch,
+            None,
+            service._options(),
+            callbacks,
+            "ja",
+            "zh",
+        )

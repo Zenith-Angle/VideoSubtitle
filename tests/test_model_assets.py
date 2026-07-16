@@ -58,3 +58,32 @@ def test_sensevoice_reports_audio_time_progress(monkeypatch, tmp_path) -> None:
     assert transcript.duration == 90.0
     assert [call[2]["processed_seconds"] for call in calls if call[2] and call[0] < 100] == [0.0, 30.0, 30.0, 60.0, 60.0, 90.0]
     assert calls[-1][0] == 100
+
+
+def test_sensevoice_clamps_model_timestamps_to_audio_chunk(monkeypatch, tmp_path) -> None:
+    audio = tmp_path / "audio.wav"
+    audio.write_bytes(b"fake")
+    observed_chunk_seconds: list[float] = []
+
+    class FakeModel:
+        def generate(self, **kwargs):
+            return [{"text": "test", "words": ["test"], "timestamp": [[29_600, 30_100]]}]
+
+    provider = SenseVoiceProvider(tmp_path)
+    monkeypatch.setattr(provider, "_load_model", lambda: FakeModel())
+    monkeypatch.setattr("video_subtitle.infra.asr_providers._probe_audio_duration", lambda _audio: 30.0)
+
+    def fake_split(_audio, chunk_seconds):
+        observed_chunk_seconds.append(chunk_seconds)
+        return [(_audio, 0.0, 30.0, False)]
+
+    monkeypatch.setattr("video_subtitle.infra.asr_providers._split_audio_for_progress", fake_split)
+
+    transcript = provider.transcribe(
+        audio,
+        AsrOptions(model_name="sensevoice", language="ja", extra={"progress_chunk_seconds": 300}),
+    )
+
+    assert observed_chunk_seconds == [300.0]
+    assert [(item.start, item.end) for item in transcript.segments] == [(29.6, 30.0)]
+    assert transcript.language == "ja"

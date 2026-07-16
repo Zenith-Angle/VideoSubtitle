@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from math import ceil
 from pathlib import Path
 
@@ -138,6 +139,16 @@ class SubtitleService:
             if segment.end - segment.start > MAX_SEGMENT_DURATION:
                 segment.end = segment.start + MAX_SEGMENT_DURATION
         return normalized
+
+    def conservative_segments(self, segments: list[SubtitleSegment]) -> list[SubtitleSegment]:
+        """Preserve ASR text and timing, splitting only objectively long cues."""
+
+        result: list[SubtitleSegment] = []
+        for segment in segments:
+            result.extend(self._split_long_segment(replace(segment)))
+        for index, segment in enumerate(result, start=1):
+            segment.index = index
+        return result
 
     def _short_text_duration_cap(self, text: str) -> float | None:
         compact = re.sub(r"\s+", "", text.strip())

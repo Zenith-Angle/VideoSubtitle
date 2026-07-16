@@ -113,9 +113,69 @@ SenseVoiceSmall remains the incumbent in every comparison. Whisper
 
 ## Pending evidence
 
-- Exact model and tokenizer revisions, runtime versions, file hashes, and full
-  dependency/license inventory.
-- Current-fixture SenseVoice, Qwen3-ASR, and Fun-ASR-Nano measurements.
+- Full dependency/license inventory for any model selected for distribution.
+- Full-film SenseVoice measurement on the current fixture.
 - Local translation ablation results.
 - Failure-injection and restart/resume evidence.
 - Final selected configuration and commit-level rollback instructions.
+
+## Current-fixture evidence
+
+The user confirmed the test directory and confirmed that its existing Chinese
+subtitle is the final-output quality floor. It is not a Japanese verbatim ASR
+reference. The baseline contains 873 cues, no overlaps or invalid durations,
+13 cues with kana residue, 70 reading-speed warnings, and 53 line-length
+warnings. Candidate output may improve those mechanical issues, but it must not
+lose dialogue, reorder cues, or reduce semantic/tone quality.
+
+The fixed short-form fixture contains twelve 30-second clips (360 seconds total)
+distributed across the film. Its manifest and all transcripts remain under the
+Git-ignored experiment cache.
+
+### SenseVoiceSmall incumbent
+
+- Runtime: FunASR 1.3.1, CUDA 12.8 PyTorch environment.
+- Model revision label: `iic/SenseVoiceSmall-local-202605` (local asset predates
+  this experiment; exact upstream commit is unavailable).
+- Load: 11.823 seconds.
+- Six minutes total process time: 20.516 seconds.
+- Peak CUDA allocation/reservation: 1.456/1.568 GiB.
+- Output: 111 segments, 845 non-whitespace Japanese characters.
+- The original run exposed one 100 ms timestamp overrun. The clamp fix reduced
+  invalid clips from one to zero while preserving every transcript text hash.
+
+### Qwen3-ASR-1.7B challenger
+
+- Model revision: `7278e1e70fe206f11671096ffdd38061171dd6e5`.
+- Runtime: Python 3.12.9, qwen-asr 0.0.6, torch 2.11.0+cu128.
+- License: Apache-2.0; downloaded size about 4.70 GB.
+- Load: 13.782 seconds.
+- Six minutes total process time: 81.343 seconds.
+- Peak CUDA allocation/reservation on a fixed probe: 4.698/4.773 GB.
+- Output: 12 whole-clip segments and 949 non-whitespace Japanese characters.
+- Local blinded comparison against the existing Chinese timing windows found
+  repeated invented phrases and fluent expansions in ambiguous audio. The extra
+  characters were not reliable recovered dialogue. It is slower and lower
+  quality than SenseVoice on this fixture, so it is not selected.
+
+### Fun-ASR-Nano-2512 challenger
+
+- Model revision: `272c57b82523ada6fd87095e955f8e29100979ab`.
+- License: Apache-2.0; expected download about 1.99 GB.
+- Both regular Hugging Face HTTP and an isolated `hf_xet` retry hit the
+  pre-registered ten-minute limit. Only about 18 MB of metadata and a zero-byte
+  incomplete weight remained, so no inference was attempted.
+- Status: local deployment/weight-distribution blocked; quality not measured.
+
+## Implemented conservative pipeline
+
+- Video/audio task source language now reaches ASR instead of being ignored.
+- SenseVoice progress chunks default to 300 seconds rather than inheriting the
+  60-second internal batch size, reducing hard audio boundaries by 80 percent.
+- SenseVoice timestamps are clamped to the exact chunk that produced them.
+- Conservative segmentation preserves short cues and original timing and only
+  splits cues longer than the existing seven-second safety limit.
+- Generative pre-planning, post-planning, and predictive completion default to
+  disabled. Explicit legacy configuration remains supported.
+- Translation records the actual successful provider/model and rejects a task
+  that would mix providers after a fallback.

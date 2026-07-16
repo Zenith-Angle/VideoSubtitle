@@ -38,7 +38,14 @@ class ASRService:
         extra = dict(asr_config.get("extra") or {})
         if preset.name == "sensevoice-optimized":
             # 优化预设固定启用本地 VAD 和时间戳输出，确保生产链路写出字幕级时间轴。
-            extra.update({"merge_vad": False, "output_timestamp": True, "batch_size_s": extra.get("batch_size_s", 60)})
+            extra.update(
+                {
+                    "merge_vad": False,
+                    "output_timestamp": True,
+                    "batch_size_s": extra.get("batch_size_s", 60),
+                    "progress_chunk_seconds": extra.get("progress_chunk_seconds", 300),
+                }
+            )
         elif preset.name == "whisperx-silero-optimized":
             # WhisperX 正式预设固定使用 Silero VAD，避免走需要 pyannote 权限的默认路径。
             extra.update({"vad_method": "silero", "batch_size": extra.get("batch_size", 16)})

@@ -4,6 +4,7 @@ import concurrent.futures
 import hashlib
 import json
 import re
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,6 +43,10 @@ KANA_RE = re.compile(r"[\u3040-\u30ff]")
 HAN_RE = re.compile(r"[\u3400-\u9fff]")
 
 
+class MixedTranslationProviderError(RuntimeError):
+    """A task must not silently combine outputs from different providers."""
+
+
 @dataclass(slots=True)
 class TranslationOptions:
     batch_size: int
@@ -61,6 +66,7 @@ class TranslationService:
         self.selected_model: str | None = None
         self.last_provider: str | None = None
         self.last_model: str | None = None
+        self._provider_lock = threading.Lock()
 
     def translate(
         self,
@@ -291,7 +297,11 @@ class TranslationService:
                 ),
                 check_interrupt=lambda: self._raise_if_interrupted(callbacks),
             )
-            return self._validate_and_align(batch, raw)
+            aligned = self._validate_and_align(batch, raw)
+            self._record_actual_provider(raw)
+            return aligned
+        except MixedTranslationProviderError:
+            raise
         except Exception:
             if options.max_retries <= 0 or len(batch) == 1:
                 raise
@@ -428,6 +438,7 @@ class TranslationService:
                 check_interrupt=lambda: self._raise_if_interrupted(callbacks),
             )
             aligned = self._validate_and_align(batch, raw)
+            self._record_actual_provider(raw)
             for segment in batch:
                 text = aligned.get(segment.index, "").strip()
                 # 二次修复仍含假名时不覆盖旧译文，让验证报告继续暴露残留风险。
@@ -451,6 +462,19 @@ class TranslationService:
         self.checkpoints.save(source_path, translations, namespace=client_model)
         callbacks.on_batch_complete(repaired)
         return translations
+
+    def _record_actual_provider(self, response) -> None:
+        provider = str(getattr(response, "provider", "") or "unknown")
+        model = str(getattr(response, "model", "") or provider)
+        with self._provider_lock:
+            if self.last_provider is not None and (provider, model) != (self.last_provider, self.last_model):
+                raise MixedTranslationProviderError(
+                    "翻译 provider 在同一任务中发生切换："
+                    f"{self.last_provider}/{self.last_model} -> {provider}/{model}"
+                )
+            self.last_provider = provider
+            self.last_model = model
+            self.selected_model = model
 
     def _raise_if_interrupted(self, callbacks: TaskCallbacks) -> None:
         if callbacks.should_stop():

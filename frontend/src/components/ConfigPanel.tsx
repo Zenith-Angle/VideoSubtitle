@@ -33,10 +33,10 @@ export function ConfigPanel({ config, setConfig, onSave }: {
     (profile) => profile.id !== config.translation.primary_profile && !config.translation.fallback_chain.includes(profile.id),
   );
   const subtitlePlanning = config.translation.subtitle_planning ?? {
-    enabled: true,
-    preprocess_enabled: true,
-    postprocess_enabled: true,
-    predictive_completion: true,
+    enabled: false,
+    preprocess_enabled: false,
+    postprocess_enabled: false,
+    predictive_completion: false,
   };
 
   function updateConfig(producer: (current: AppConfig) => AppConfig) {

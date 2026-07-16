@@ -114,3 +114,18 @@ def test_cleaned_srt_path_uses_non_overwriting_sidecar_name(tmp_path) -> None:
     source = tmp_path / "movie_JP.srt"
 
     assert SubtitleService().cleaned_srt_path(source) == tmp_path / "movie_JP.cleaned.srt"
+
+
+def test_conservative_segments_preserve_short_cues_and_original_timing() -> None:
+    segments = [
+        SubtitleSegment(1, 0.0, 0.3, "short", "ja"),
+        SubtitleSegment(2, 0.32, 2.0, "following", "ja"),
+    ]
+
+    result = SubtitleService().conservative_segments(segments)
+
+    assert [(item.text, item.start, item.end) for item in result] == [
+        ("short", 0.0, 0.3),
+        ("following", 0.32, 2.0),
+    ]
+    assert [item.index for item in result] == [1, 2]
