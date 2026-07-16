@@ -165,12 +165,21 @@ Git-ignored experiment cache.
 
 ### Fun-ASR-Nano-2512 challenger
 
-- Model revision: `272c57b82523ada6fd87095e955f8e29100979ab`.
-- License: Apache-2.0; expected download about 1.99 GB.
-- Both regular Hugging Face HTTP and an isolated `hf_xet` retry hit the
-  pre-registered ten-minute limit. Only about 18 MB of metadata and a zero-byte
-  incomplete weight remained, so no inference was attempted.
-- Status: local deployment/weight-distribution blocked; quality not measured.
+- The Hugging Face revision `272c57b82523ada6fd87095e955f8e29100979ab`
+  could not be downloaded within the two ten-minute transport limits. A later
+  ModelScope `master` download succeeded; `model.pt` is 1.98 GB with SHA-256
+  `81fec8616083c69377f3ceef36aba3655660ee0ca69a5d4a1e9810cd340ca499`.
+- Runtime: isolated Python 3.12.9, FunASR 1.3.14, torch/torchaudio
+  2.11.0+cu128. License: Apache-2.0.
+- Load: 52.55 seconds. Six minutes total process time: 116.80 seconds. Peak
+  CUDA allocation/reservation: 3.784/3.941 GB.
+- Two of twelve clips hit exactly 512 non-whitespace characters, took about
+  20.7 seconds each, and had 8-character n-gram repetition ratio 0.994 with a
+  repeated-unit run of 170. This triggers the pre-registered repetition stop
+  condition, so no full-film run is allowed.
+- Native character timestamps were valid on every clip, but valid timing does
+  not compensate for uncontrolled repeated text. The model is rejected on this
+  fixture.
 
 ## Implemented conservative pipeline
 
@@ -203,5 +212,39 @@ Git-ignored experiment cache.
   returned no numbered translation for the fixed sample. This is a client/model
   compatibility failure, not a valid quality result.
 - The next isolated candidate is the official non-thinking
-  `qwen3:4b-instruct-2507-q4_K_M` tag. It must clear both runtime and fixed-window
-  semantic review before any integration decision.
+  `qwen3:4b-instruct-2507-q4_K_M` tag. It still returned empty translations for
+  short cues after recursive batch splitting, so it failed the completeness
+  gate and was rejected.
+
+### Sakura-GalTransl 7B v3.7 Q5
+
+- This Japanese-to-Chinese specialist completed all 116 fixed-window cues in
+  141.09 seconds with zero empty translations, overlaps, invalid durations, or
+  kana residue.
+- Independent review of every cue found fewer omissions than the baseline but
+  systematic unsupported completion of broken ASR, including more polarity,
+  subject/object, and hallucination errors. Result: `QUALITY_FAIL`; no full-film
+  run.
+- The model is also CC BY-NC-SA 4.0 and cannot be a commercial bundled default.
+
+### Qwen3.5 9B local
+
+- With Ollama top-level `think=false`, 24-cue batches, and partial context, it
+  completed all 116 fixed-window cues in 137.77 seconds with zero structural
+  failures or kana residue.
+- Independent review found more unsupported expansions, subject/object errors,
+  and naturalness regressions than both the quality floor and the Sakura run,
+  including polarity reversals. Result: `QUALITY_FAIL`; no full-film run.
+
+## Selected flow and remaining gate
+
+- Local ASR: SenseVoiceSmall, forced Japanese, 300-second progress chunks, exact
+  timestamp clamping, and a 0.05-second numerical floor for short tokens.
+- Subtitle processing: conservative segmentation only; generative pre-plan,
+  post-plan, and predictive completion remain disabled.
+- Translation: thinking disabled, stable cue IDs, actual provider/model tracing,
+  and no automatic fallback to NLLB or another candidate that failed the quality
+  floor. NLLB remains available only as an explicit user-selected offline mode.
+- No tested local translator met the supplied Chinese subtitle's semantic floor.
+  A DeepSeek comparison is the remaining candidate, but it requires explicit
+  permission to send the derived Japanese subtitle text to that cloud provider.
