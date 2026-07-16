@@ -66,7 +66,7 @@ def _split_words_by_time(words: list[str], timestamps: list[Any], base_start: fl
             pieces.append(
                 AsrSegment(
                     start=current_start,
-                    end=max(current_end or current_start + 0.5, current_start + 0.5),
+                    end=max(current_end or current_start + 0.05, current_start + 0.05),
                     text=joined,
                 )
             )
@@ -78,7 +78,7 @@ def _split_words_by_time(words: list[str], timestamps: list[Any], base_start: fl
         pieces.append(
             AsrSegment(
                 start=current_start,
-                end=max(current_end or current_start + 0.5, current_start + 0.5),
+                end=max(current_end or current_start + 0.05, current_start + 0.05),
                 text=joined,
             )
         )
@@ -401,7 +401,7 @@ class SenseVoiceProvider(AsrProvider):
                         start_s = segments[-1].end + 0.02 if segments else chunk_start
                         end_s = start_s + min(6.0, max(0.5, len(text) / 8.0))
                     fallback_segment = _clip_segment_to_window(
-                        AsrSegment(start=start_s, end=max(end_s, start_s + 0.5), text=text),
+                        AsrSegment(start=start_s, end=max(end_s, start_s + 0.05), text=text),
                         chunk_start,
                         chunk_end,
                     )

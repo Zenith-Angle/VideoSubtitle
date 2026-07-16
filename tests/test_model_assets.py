@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from video_subtitle.infra.asr_providers import SenseVoiceProvider
+from video_subtitle.infra.asr_providers import SenseVoiceProvider, _split_words_by_time
 from video_subtitle.infra.model_assets import ASR_PRESET_ORDER, check_all_model_assets, check_model_asset
 from video_subtitle.infra.models import AsrOptions
 
@@ -87,3 +87,12 @@ def test_sensevoice_clamps_model_timestamps_to_audio_chunk(monkeypatch, tmp_path
     assert observed_chunk_seconds == [300.0]
     assert [(item.start, item.end) for item in transcript.segments] == [(29.6, 30.0)]
     assert transcript.language == "ja"
+
+
+def test_sensevoice_preserves_short_token_timestamp_instead_of_forcing_overlap() -> None:
+    segments = _split_words_by_time(
+        ["a。", "b。"],
+        [[0, 200], [250, 450]],
+    )
+
+    assert [(item.start, item.end) for item in segments] == [(0.0, 0.2), (0.25, 0.45)]

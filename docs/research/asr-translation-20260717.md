@@ -114,10 +114,11 @@ SenseVoiceSmall remains the incumbent in every comparison. Whisper
 ## Pending evidence
 
 - Full dependency/license inventory for any model selected for distribution.
-- Full-film SenseVoice measurement on the current fixture.
-- Local translation ablation results.
 - Failure-injection and restart/resume evidence.
-- Final selected configuration and commit-level rollback instructions.
+- Cloud translation comparison, only if the user explicitly permits sending
+  derived Japanese subtitle text to the configured provider.
+- A second held-out fixture before promoting fixture-specific findings to a
+  universal default.
 
 ## Current-fixture evidence
 
@@ -143,6 +144,10 @@ Git-ignored experiment cache.
 - Output: 111 segments, 845 non-whitespace Japanese characters.
 - The original run exposed one 100 ms timestamp overrun. The clamp fix reduced
   invalid clips from one to zero while preserving every transcript text hash.
+- Full 45-minute film after the short-token duration fix: 42.25 seconds, 876
+  cues, zero overlaps, and zero invalid durations. The previous 0.5-second
+  minimum had created all eleven observed overlaps; preserving short token
+  timestamps with a 0.05-second numerical floor removed them.
 
 ### Qwen3-ASR-1.7B challenger
 
@@ -179,3 +184,24 @@ Git-ignored experiment cache.
   disabled. Explicit legacy configuration remains supported.
 - Translation records the actual successful provider/model and rejects a task
   that would mix providers after a fallback.
+
+## Local translation ablation
+
+### NLLB-200 distilled 600M
+
+- Full-film runtime: 18.06 seconds for 876 cues on the fixed SenseVoice source.
+- Structural result: 876 cues, zero overlaps, zero invalid durations, and zero
+  kana residue. Punctuation-only cues increased from the baseline's 21 to 41.
+- Review of the twelve fixed windows found repeated generic renderings, wrong
+  objects, and lost negation. It is fast enough but does not clear the existing
+  Chinese subtitle's semantic quality floor, so it is rejected as the primary
+  translator.
+
+### Qwen3 4B local
+
+- The legacy `qwen3:4b` Ollama tag exhausted its output budget on reasoning and
+  returned no numbered translation for the fixed sample. This is a client/model
+  compatibility failure, not a valid quality result.
+- The next isolated candidate is the official non-thinking
+  `qwen3:4b-instruct-2507-q4_K_M` tag. It must clear both runtime and fixed-window
+  semantic review before any integration decision.
