@@ -11,7 +11,7 @@ from video_subtitle.domain.models import SubtitleSegment
 from video_subtitle.utils.file_utils import atomic_write_text
 
 
-TRANSLATION_IDENTITY_VERSION = "translation-identity-v2"
+TRANSLATION_IDENTITY_VERSION = "translation-identity-v3"
 _SENSITIVE_IDENTITY_KEYS = {
     "api_key",
     "apikey",
@@ -142,12 +142,23 @@ class TranslationCache:
         return hashlib.sha256(identity_namespace(payload).encode("utf-8")).hexdigest()
 
     def get(self, key: str) -> str | None:
+        entry = self.get_entry(key)
+        return str(entry["translation"]) if entry is not None else None
+
+    def get_entry(self, key: str) -> dict[str, str] | None:
         path = self.cache_dir / f"{key}.json"
         if not path.exists():
             return None
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
-            return payload.get("translation", payload.get("zh"))
+            translation = payload.get("translation", payload.get("zh"))
+            if not isinstance(translation, str) or not translation.strip():
+                return None
+            return {
+                "translation": translation,
+                "actual_provider": str(payload.get("actual_provider") or ""),
+                "actual_model": str(payload.get("actual_model") or ""),
+            }
         except Exception:
             return None
 
@@ -166,6 +177,8 @@ class TranslationCache:
         endpoint: str = "",
         strategy: str = "",
         source_signature: str | None = None,
+        actual_provider: str = "",
+        actual_model: str = "",
     ) -> None:
         path = self.cache_dir / f"{key}.json"
         atomic_write_text(
@@ -177,6 +190,8 @@ class TranslationCache:
                     "source_lang": source_lang,
                     "target_lang": target_lang,
                     "model": model,
+                    "actual_provider": actual_provider,
+                    "actual_model": actual_model,
                     "identity_version": TRANSLATION_IDENTITY_VERSION,
                 },
                 ensure_ascii=False,
@@ -204,13 +219,33 @@ class CheckpointStore:
         return self.root / f"{key}.json"
 
     def load(self, source_path: Path, namespace: str = "") -> dict[int, str]:
+        translations, _, _ = self.load_record(source_path, namespace)
+        return translations
+
+    def load_record(
+        self,
+        source_path: Path,
+        namespace: str = "",
+    ) -> tuple[dict[int, str], str, str]:
         path = self.path_for(source_path, namespace)
         if not path.exists():
-            return {}
+            return {}, "", ""
         data = json.loads(path.read_text(encoding="utf-8"))
-        return {int(k): str(v) for k, v in data.get("partial_translations", {}).items()}
+        return (
+            {int(k): str(v) for k, v in data.get("partial_translations", {}).items()},
+            str(data.get("actual_provider") or ""),
+            str(data.get("actual_model") or ""),
+        )
 
-    def save(self, source_path: Path, translations: dict[int, str], namespace: str = "") -> None:
+    def save(
+        self,
+        source_path: Path,
+        translations: dict[int, str],
+        namespace: str = "",
+        *,
+        actual_provider: str = "",
+        actual_model: str = "",
+    ) -> None:
         path = self.path_for(source_path, namespace)
         atomic_write_text(
             path,
@@ -218,6 +253,8 @@ class CheckpointStore:
                 {
                     "source_path": str(source_path),
                     "namespace": namespace,
+                    "actual_provider": actual_provider,
+                    "actual_model": actual_model,
                     "partial_translations": {
                         str(k): v for k, v in sorted(translations.items())
                     },

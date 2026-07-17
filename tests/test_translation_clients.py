@@ -2,6 +2,11 @@ from __future__ import annotations
 
 import pytest
 
+from scripts.deepseek_prompt_abtest import (
+    RAW_DIRECT_INSTRUCTIONS,
+    STYLE_INSTRUCTIONS,
+    SUBTITLE_SYSTEM_PROMPT as FROZEN_RAW_SYSTEM_PROMPT,
+)
 from video_subtitle.infra.errors import ProviderError, ProviderUnavailableError, TranslationInterrupted
 from video_subtitle.infra.models import TranslationRequest, TranslationResponse
 from video_subtitle.infra.translation_clients import (
@@ -12,6 +17,7 @@ from video_subtitle.infra.translation_clients import (
     OllamaClientConfig,
     OpenAICompatibleClient,
     OpenAICompatibleConfig,
+    SUBTITLE_SYSTEM_PROMPT,
     TranslationIntegrityError,
     _format_numbered_prompt,
     _parse_numbered_response,
@@ -69,6 +75,7 @@ def test_format_numbered_prompt_includes_glossary_context_and_items() -> None:
         extra={
             "glossary": {"優田": "优田"},
             "context": [{"id": 1, "text": "前一句"}, {"id": 2, "text": "こんにちは"}],
+            "target_ids": [2],
             "max_context_chars": 100,
             "style": "literal",
         },
@@ -78,18 +85,37 @@ def test_format_numbered_prompt_includes_glossary_context_and_items() -> None:
 
     assert "术语表" in prompt
     assert "優田 → 优田" in prompt
-    assert "前文参考" in prompt
+    assert "同场景上下文" in prompt
     assert "前一句" in prompt
     assert "こんにちは" in prompt
+    assert prompt.count("こんにちは") == 1
 
 
-def test_format_numbered_prompt_requests_cleanup_before_translation() -> None:
-    prompt = _format_numbered_prompt(["えっと、こんにちは"], TranslationRequest(texts=[]).options)
+def test_format_numbered_prompt_forbids_cleanup_guessing_and_preserves_identity() -> None:
+    options = TranslationRequest(texts=[]).options
+    options.extra["style"] = "faithful"
+    prompt = _format_numbered_prompt(["えっと、こんにちは"], options)
 
-    assert "先做字幕校对式文本整理" in prompt
-    assert "不能改变条数" in prompt
-    assert "合并、拆分" in prompt
-    assert "时间轴" in prompt
+    assert "只按可见文字翻译" in prompt
+    assert "不要凭空猜测或补写" in prompt
+    assert "不要增删信息、改写事实、美化或审查内容" in prompt
+    assert "不合并、不拆分、不跳过" in prompt
+    assert "压缩明显重复" not in prompt
+    assert "校对式文本整理" not in prompt
+    assert "自然口语化" not in prompt
+
+
+def test_production_faithful_prompt_matches_frozen_raw_ablation() -> None:
+    options = TranslationRequest(texts=[]).options.__class__(
+        source_language="ja",
+        target_language="zh",
+        extra={"style": "faithful"},
+    )
+    prompt = _format_numbered_prompt(["こんにちは"], options)
+
+    assert SUBTITLE_SYSTEM_PROMPT == FROZEN_RAW_SYSTEM_PROMPT
+    assert all(instruction in prompt for instruction in RAW_DIRECT_INSTRUCTIONS)
+    assert all(instruction not in prompt for instruction in STYLE_INSTRUCTIONS)
 
 
 def test_fallback_client_uses_next_provider_after_provider_error() -> None:
@@ -201,6 +227,40 @@ def test_openai_compatible_deepseek_v4_payload_sends_thinking(monkeypatch) -> No
     assert captured["url"] == "https://api.deepseek.com/chat/completions"
     assert captured["json"]["model"] == "deepseek-v4-flash"  # type: ignore[index]
     assert captured["json"]["thinking"] == {"type": "disabled"}  # type: ignore[index]
+    assert captured["json"]["temperature"] == 0.1  # type: ignore[index]
+
+
+def test_openai_compatible_rejects_every_non_stop_finish_reason(monkeypatch) -> None:
+    class FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {
+                "model": "deepseek-v4-flash-actual",
+                "choices": [
+                    {
+                        "message": {"content": "1. 你好"},
+                        "finish_reason": "content_filter",
+                    }
+                ],
+            }
+
+    monkeypatch.setattr(
+        "video_subtitle.infra.translation_clients.httpx.post",
+        lambda *args, **kwargs: FakeResponse(),
+    )
+    client = OpenAICompatibleClient(
+        OpenAICompatibleConfig(
+            base_url="https://api.deepseek.com",
+            api_key="test-key",
+            model="deepseek-v4-flash",
+            thinking="disabled",
+        )
+    )
+
+    with pytest.raises(TranslationIntegrityError, match="finish_reason"):
+        client.translate_batch(TranslationRequest(texts=["hello"]))
 
 
 def test_ollama_sakura_format_uses_line_aligned_protocol(monkeypatch) -> None:

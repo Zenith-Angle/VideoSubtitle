@@ -13,6 +13,27 @@ from .paths import AppPaths
 
 
 LEGACY_AUTOMATIC_TRANSLATION_CHAIN = ["deepseek_flash", "local_ct2_nllb"]
+LEGACY_AUTOMATIC_TRANSLATION_TUNING = {
+    "style": "natural_subtitle",
+    "batch_size": 512,
+    "max_batch_chars": 0,
+    "context_before": 24,
+    "context_after": 6,
+    "max_retries": 3,
+    "concurrency": 1,
+    "context_strategy": "partial",
+}
+CONSERVATIVE_TRANSLATION_TUNING = {
+    "style": "faithful",
+    "batch_size": 24,
+    "max_batch_chars": 0,
+    "context_before": 0,
+    "context_after": 0,
+    "scene_gap_seconds": 30.0,
+    "max_retries": 2,
+    "concurrency": 1,
+    "context_strategy": "off",
+}
 
 
 def _migrate_legacy_quality_fallback(config: dict[str, Any]) -> dict[str, Any]:
@@ -23,10 +44,21 @@ def _migrate_legacy_quality_fallback(config: dict[str, Any]) -> dict[str, Any]:
     translation = migrated.get("translation")
     if (
         isinstance(translation, dict)
-        and translation.get("primary_profile", "deepseek_flash") == "deepseek_flash"
+        and translation.get("primary_profile") == "deepseek_flash"
         and translation.get("fallback_chain") == ["local_ct2_nllb"]
     ):
         translation["fallback_chain"] = []
+    if (
+        isinstance(translation, dict)
+        and "scene_gap_seconds" not in translation
+        and translation.get("primary_profile") == "deepseek_flash"
+        and not translation.get("translation_profile")
+        and all(
+            translation.get(key) == value
+            for key, value in LEGACY_AUTOMATIC_TRANSLATION_TUNING.items()
+        )
+    ):
+        translation.update(CONSERVATIVE_TRANSLATION_TUNING)
     return migrated
 
 
@@ -91,6 +123,7 @@ class ConfigManager:
 
     def update(self, patch: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
+            patch = _migrate_legacy_quality_fallback(patch)
             self._config = self._normalize_config(
                 _deep_merge(self._config, patch),
                 set(patch.get("asr", {})) if isinstance(patch.get("asr"), dict) else set(),

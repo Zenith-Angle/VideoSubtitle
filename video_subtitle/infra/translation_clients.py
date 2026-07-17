@@ -170,31 +170,12 @@ def _nllb_lang_code(language: str) -> str:
     return mapping.get(language.lower(), language)
 
 
-# 统一的字幕翻译系统提示词（Ollama / OpenAI 共用）
+# 统一的字幕翻译系统提示词（Ollama / OpenAI 共用）。
+# 原文来自 ASR 时，流畅地猜错比保守地保留不确定性更难被后续发现。
 SUBTITLE_SYSTEM_PROMPT = (
-    "你是资深日中影视字幕译者和成片字幕校对，正在翻译一整部影片的 SRT 字幕。"
-    "请把每条字幕当作同一部影片中的连续对白处理，利用全片上下文保持人物关系、称呼、"
-    "语气推进、成人场景术语和前后指代一致。\n\n"
-    "翻译目标：\n"
-    "1. 输出自然、顺口、像真实中文字幕的简体中文，不写成外文逐字解释。\n"
-    "2. 成人内容必须按原意准确翻译，不回避、不净化、不额外发挥；粗俗程度与原文一致。\n"
-    "3. 保留人物情绪：犹豫、羞耻、撒娇、命令、兴奋、拒绝、疼痛、喘息和停顿都要自然体现。\n"
-    "4. 全片反复出现的称呼、演员名、角色关系和成人术语要保持一致。\n"
-    "5. 字幕可能来自 ASR/OCR，存在同音误写或乱码；如果上下文证据充分，可以修正为更合理的中文，"
-    "例如多人成人场景中的“林間/リンカン”通常不要译成森林或野外，而应按“轮奸/乱交/多人场景”理解。\n"
-    "6. 但不要凭空改写当前字幕：当前条目明确出现的人名、称呼、专有词优先；只有明显是 ASR/OCR 错误时才按语境修正。\n"
-    "7. 日语省略主语时，中文也优先自然省略；只有影响理解时才补出主语。\n"
-    "8. 拟声词、语气词、重复短句按中文字幕习惯处理，可以压缩，但不能漏掉关键含义。\n\n"
-    "翻译前整理：\n"
-    "1. 输入字幕已由程序整理过时间轴和切分，每条字幕应在当前条目内完成校对式翻译。\n"
-    "2. 翻译前先在心里整理原文：修正常见 ASR/OCR 同音误写、重复口癖和断句不顺，但必须有上下文证据。\n"
-    "3. 可以把冗余重复压缩成自然中文字幕，但不得删掉关键动作、否定、称呼、对象、数量和情绪。\n"
-    "4. 时间轴和条目切分由程序负责，你只能输出当前条目的中文译文。\n\n"
-    "硬性格式：\n"
-    "1. 输入几条就必须输出几条，不能合并、拆分、跳过或新增条目。\n"
-    "2. 每行必须是 \"序号. 中文译文\"，序号从 1 连续到本批最后一条。\n"
-    "3. 只输出译文列表；不要输出解释、括号注释、Markdown、JSON、时间轴或原文。\n"
-    "4. 译文中不得残留日文假名；确需保留名称时使用中文常见译名、汉字或音译。"
+    "你是一名专业的日译中字幕翻译员。只根据当前输入条目翻译，保持事实、否定、"
+    "语气、人物关系和指代，不增删信息，不美化，不审查，不猜测破碎的 ASR/OCR 文本。"
+    "始终遵守用户给出的输出格式。"
 )
 
 SAKURA_SYSTEM_PROMPT = (
@@ -304,15 +285,14 @@ class OpenAICompatibleClient(TranslationClient):
         if not self.config.api_key:
             raise ProviderUnavailableError("openai_compatible 缺少 api_key")
 
-        # 动态计算 max_tokens：每条译文预留 ~80 tokens（约 20 汉字×4 token）加安全余量
-        max_output_tokens = max(256, len(request.texts) * 80 + 200)
+        max_output_tokens = max(512, len(request.texts) * 96 + 300)
         payload = {
             "model": self.config.model,
             "messages": [
                 {"role": "system", "content": self.config.system_prompt},
                 {"role": "user", "content": _format_numbered_prompt(request.texts, request.options)},
             ],
-            "temperature": 0.2,
+            "temperature": 0.1,
             "max_tokens": max_output_tokens,
             "stream": False,
         }
@@ -341,19 +321,17 @@ class OpenAICompatibleClient(TranslationClient):
         message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
         content = message.get("content", "")
 
-        # 检查是否因 max_tokens 不足被截断
         finish_reason = choice.get("finish_reason", "")
-        translations = _parse_numbered_response(content, len(request.texts), provider=self.name)
-        if finish_reason == "length":
-            raise ProviderError(
-                f"DeepSeek 输出被截断（finish_reason=length），"
-                f"期望 {len(request.texts)} 条，建议减小 batch_size"
+        if finish_reason != "stop":
+            raise TranslationIntegrityError(
+                f"{self.name} 返回 finish_reason={finish_reason or 'missing'}，译文不可用"
             )
+        translations = _parse_numbered_response(content, len(request.texts), provider=self.name)
 
         return TranslationResponse(
             translations=translations,
             provider=self.name,
-            model=self.config.model,
+            model=str(data.get("model") or self.config.model),
             raw=data,
         )
 
@@ -553,10 +531,11 @@ def _format_numbered_prompt(texts: list[str], options: TranslationOptions) -> st
     target_label = _lang_display_name(options.target_language)
 
     # 翻译指令
-    parts.append(f"请将“待翻译条目”作为同一部影片中的连续 {source_label} SRT 字幕翻译为 {target_label}。")
-    parts.append("这些条目已完成程序化时间轴整理；你需要先做字幕校对式文本整理，再翻译为自然中文字幕。")
-    parts.append("利用整片语境处理称呼、术语、ASR/OCR 同音误写和成人场景表达，但不要无证据改写。")
-    parts.append("严格逐条对应，不能改变条数、合并、拆分或输出时间轴；按 \"序号. 译文\" 格式输出，禁止残留日文假名。")
+    parts.append(f"将待翻译条目中的{source_label}逐条准确翻译为{target_label}。")
+    parts.append("保留原文的否定、语气、人物关系和指代；不要增删信息、改写事实、美化或审查内容。")
+    parts.append("遇到破碎、疑似 ASR/OCR 错误的原文，只按可见文字翻译，不要凭空猜测或补写。")
+    parts.append("每个输入条目必须对应一条输出，不合并、不拆分、不跳过。")
+    parts.append("只输出连续的“序号. 译文”列表，每行一条，不输出解释、原文、上下文、JSON 或 Markdown。")
 
     # 风格提示
     style = str(options.extra.get("style", "natural_subtitle"))
@@ -564,9 +543,6 @@ def _format_numbered_prompt(texts: list[str], options: TranslationOptions) -> st
         parts.append("翻译风格要求：自然口语化，符合成片中文字幕习惯，简洁流畅。")
     elif style == "literal":
         parts.append("翻译风格要求：尽量直译，保留原文结构。")
-    parts.append("短句优先短译，长句可压缩到便于阅读；不要为了字数限制牺牲关键含义。")
-    parts.append("可压缩明显重复口癖和断句噪声，但必须保留关键含义、对象、否定和情绪。")
-    parts.append("不要输出任何额外解释、标注或时间轴。")
 
     # 术语表
     glossary: dict[str, str] = options.extra.get("glossary", {})
@@ -578,9 +554,10 @@ def _format_numbered_prompt(texts: list[str], options: TranslationOptions) -> st
     # 上下文（前后若干条已译/将译字幕，帮助 LLM 理解语境）
     context: list[dict] | None = options.extra.get("context")
     if context:
+        target_ids = {str(item) for item in options.extra.get("target_ids", [])}
         context_lines = [
             c["text"] for c in context
-            if c["text"] not in texts  # 避免待译条目和上下文重复
+            if str(c.get("id")) not in target_ids
         ]
         if context_lines:
             # DeepSeek 等大上下文模型可以利用更长前后文；本地/小模型仍通过上限避免撑爆。
@@ -593,7 +570,7 @@ def _format_numbered_prompt(texts: list[str], options: TranslationOptions) -> st
                 trimmed.insert(0, line)
                 running += len(line)
             if trimmed:
-                parts.append("前文参考：")
+                parts.append("同场景上下文（仅供消歧，不要翻译）：")
                 parts.extend(f"  {line}" for line in trimmed)
 
     # 编号条目
@@ -609,7 +586,7 @@ def _lang_display_name(code: str) -> str:
     """语言代码 → 中文显示名。"""
     mapping: dict[str, str] = {
         "auto": "原文",
-        "zh": "中文",
+        "zh": "简体中文",
         "zh-cn": "简体中文",
         "zh-tw": "繁体中文",
         "en": "英语",

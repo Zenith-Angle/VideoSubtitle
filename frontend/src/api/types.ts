@@ -130,11 +130,13 @@ export interface AppConfig {
     target_language: string;
     primary_profile: string;
     fallback_chain: string[];
+    style?: string;
     batch_size: number;
     max_batch_chars?: number;
     context_before?: number;
     context_after?: number;
     context_strategy?: string;
+    scene_gap_seconds?: number;
     max_retries?: number;
     subtitle_planning?: {
       enabled: boolean;

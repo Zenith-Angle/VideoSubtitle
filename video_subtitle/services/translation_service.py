@@ -38,9 +38,7 @@ from video_subtitle.services.cache_service import (
 )
 
 
-TRANSLATION_STRATEGY_VERSION = "film-v2-batch512"
-KANA_RE = re.compile(r"[\u3040-\u30ff]")
-HAN_RE = re.compile(r"[\u3400-\u9fff]")
+TRANSLATION_STRATEGY_VERSION = "film-v3-faithful-scene24"
 
 
 class MixedTranslationProviderError(RuntimeError):
@@ -56,6 +54,7 @@ class TranslationOptions:
     context_after: int
     context_strategy: str
     max_batch_chars: int = 0  # 0 表示不按字符数拆分，优先让大上下文模型处理整片/大批次
+    scene_gap_seconds: float = 30.0
 
 
 class TranslationService:
@@ -76,6 +75,9 @@ class TranslationService:
         glossary: dict[str, str] | None,
         callbacks: TaskCallbacks,
     ) -> dict[int, str]:
+        self.last_provider = None
+        self.last_model = None
+        self.selected_model = None
         options = self._options()
         client = self._create_translation_client()
         target_language = self._target_language()
@@ -87,7 +89,14 @@ class TranslationService:
             target_language=target_language,
             glossary=glossary,
         )
-        translations = self.checkpoints.load(source_path, namespace=client_model)
+        translations, checkpoint_provider, checkpoint_model = self.checkpoints.load_record(
+            source_path, namespace=client_model
+        )
+        if translations and checkpoint_provider and checkpoint_model:
+            self._adopt_provider_identity(checkpoint_provider, checkpoint_model)
+        elif translations:
+            # Legacy checkpoints cannot prove which concrete remote model produced them.
+            translations = {}
         total = len(segments)
         valid_ids = {segment.index for segment in segments}
         # checkpoint/cache 可能来自旧版本或不同 ASR 切分；进入本轮任务前必须只保留当前字幕 ID。
@@ -103,9 +112,12 @@ class TranslationService:
                 glossary,
                 client_model,
             )
-            cached = self.cache.get(cache_key)
-            if cached:
-                translations[segment.index] = cached
+            cached = self.cache.get_entry(cache_key)
+            if cached and cached["actual_provider"] and cached["actual_model"]:
+                self._adopt_provider_identity(
+                    cached["actual_provider"], cached["actual_model"]
+                )
+                translations[segment.index] = cached["translation"]
 
         missing = [segment for segment in segments if segment.index not in translations]
         if not missing:
@@ -171,18 +183,6 @@ class TranslationService:
         missing_ids = [segment.index for segment in segments if segment.index not in translations]
         if missing_ids:
             raise RuntimeError(f"翻译结果缺失字幕 ID: {missing_ids[:10]}")
-        translations = self._repair_kana_residue(
-            source_path,
-            translations,
-            segments,
-            source_lang,
-            glossary,
-            options,
-            client,
-            client_model,
-            callbacks,
-            target_language,
-        )
         return translations
 
     def selected_profile_model(self) -> str | None:
@@ -219,6 +219,7 @@ class TranslationService:
             context_after=int(cfg.get("context_after", 1)),
             context_strategy=str(cfg.get("context_strategy", "partial")),
             max_batch_chars=int(cfg.get("max_batch_chars", 0)),
+            scene_gap_seconds=float(cfg.get("scene_gap_seconds", 30.0)),
         )
 
     def _pause_gate(self, callbacks: TaskCallbacks) -> None:
@@ -240,27 +241,33 @@ class TranslationService:
         DeepSeek 等大上下文 provider 默认允许整片或大批次请求；只有显式设置
         max_batch_chars > 0 时，才继续按字符数拆分，避免小模型上下文溢出。
         """
-        if options.batch_size <= 0:
-            rough = [segments]
-        else:
-            rough = [
-                segments[i : i + options.batch_size]
-                for i in range(0, len(segments), options.batch_size)
-            ]
+        scenes: list[list[SubtitleSegment]] = []
+        for segment in segments:
+            if (
+                scenes
+                and options.scene_gap_seconds > 0
+                and segment.start - scenes[-1][-1].end >= options.scene_gap_seconds
+            ):
+                scenes.append([])
+            if not scenes:
+                scenes.append([])
+            scenes[-1].append(segment)
+        rough: list[list[SubtitleSegment]] = []
+        for scene in scenes:
+            size = len(scene) if options.batch_size <= 0 else max(1, options.batch_size)
+            rough.extend(scene[i : i + size] for i in range(0, len(scene), size))
         if options.max_batch_chars <= 0:
             return [batch for batch in rough if batch]
+
+        def split_chars(batch: list[SubtitleSegment]) -> list[list[SubtitleSegment]]:
+            if len(batch) <= 1 or sum(len(segment.text) for segment in batch) <= options.max_batch_chars:
+                return [batch]
+            mid = len(batch) // 2
+            return [*split_chars(batch[:mid]), *split_chars(batch[mid:])]
+
         refined: list[list[SubtitleSegment]] = []
         for batch in rough:
-            if len(batch) <= 1:
-                refined.append(batch)
-                continue
-            total_chars = sum(len(segment.text) for segment in batch)
-            if total_chars <= options.max_batch_chars:
-                refined.append(batch)
-            else:
-                mid = len(batch) // 2
-                refined.extend(self._build_batches(batch[:mid], options))
-                refined.extend(self._build_batches(batch[mid:], options))
+            refined.extend(split_chars(batch))
         return refined
 
     def _translate_batch_with_retry(
@@ -289,6 +296,7 @@ class TranslationService:
                         batch_size=options.batch_size,
                         extra={
                             "context": self._build_context(batch, all_segments, options),
+                            "target_ids": [segment.index for segment in batch],
                             "glossary": glossary or {},
                             "style": self.config.get().get("translation", {}).get("style", "natural_subtitle"),
                             "max_context_chars": 6000 if options.context_strategy != "off" else 0,
@@ -313,6 +321,7 @@ class TranslationService:
                 context_after=options.context_after,
                 context_strategy=options.context_strategy,
                 max_batch_chars=options.max_batch_chars,
+                scene_gap_seconds=options.scene_gap_seconds,
             )
             midpoint = len(batch) // 2
             left = self._translate_batch_with_retry(
@@ -331,11 +340,32 @@ class TranslationService:
     ) -> list[dict] | None:
         if options.context_strategy == "off":
             return None
-        first = max(0, batch[0].index - 1 - options.context_before)
-        last = min(len(all_segments), batch[-1].index + options.context_after)
+        positions = {segment.index: position for position, segment in enumerate(all_segments)}
+        try:
+            batch_positions = sorted(positions[segment.index] for segment in batch)
+        except KeyError as exc:
+            raise ValueError("翻译批次不属于当前字幕集合") from exc
+        first_position = batch_positions[0]
+        last_position = batch_positions[-1]
+        scene_first = first_position
+        while scene_first > 0:
+            gap = all_segments[scene_first].start - all_segments[scene_first - 1].end
+            if options.scene_gap_seconds > 0 and gap >= options.scene_gap_seconds:
+                break
+            scene_first -= 1
+        scene_last = last_position + 1
+        while scene_last < len(all_segments):
+            gap = all_segments[scene_last].start - all_segments[scene_last - 1].end
+            if options.scene_gap_seconds > 0 and gap >= options.scene_gap_seconds:
+                break
+            scene_last += 1
+        first = max(scene_first, first_position - options.context_before)
+        last = min(scene_last, last_position + 1 + options.context_after)
+        batch_ids = {segment.index for segment in batch}
         return [
             {"id": segment.index, "text": segment.text}
             for segment in all_segments[first:last]
+            if segment.index not in batch_ids
         ]
 
     def _validate_and_align(
@@ -368,104 +398,9 @@ class TranslationService:
             result[expected_id] = text
         return result
 
-    def _kana_residue_limit(self, total: int) -> int:
-        return max(10, (total + 19) // 20)
-
-    def _repair_kana_residue(
-        self,
-        source_path: Path,
-        translations: dict[int, str],
-        segments: list[SubtitleSegment],
-        source_lang: str,
-        glossary: dict[str, str] | None,
-        options: TranslationOptions,
-        client: FallbackTranslationClient,
-        client_model: str,
-        callbacks: TaskCallbacks,
-        target_language: str = "zh",
-    ) -> dict[int, str]:
-        """当中文字幕大面积残留日文假名时，逐条请求 LLM 做中文化修复。
-
-        少量专名或模型偶发保留会交给最终质量统计暴露；超过阈值时才二次请求，避免
-        所有正常任务都额外消耗在线额度。
-        """
-
-        candidates = [
-            segment for segment in segments
-            if KANA_RE.search(translations.get(segment.index, ""))
-        ]
-        if len(candidates) <= self._kana_residue_limit(len(segments)):
-            return translations
-
-        callbacks.on_progress(
-            85,
-            0,
-            f"正在修复中文假名残留：{len(candidates)} 条",
-            {"translated_count": len(translations), "total_segments": len(segments)},
-        )
-        repaired: dict[int, str] = {}
-        repair_batch_size = min(max(1, options.batch_size), 96) if options.batch_size > 0 else 96
-        for offset in range(0, len(candidates), repair_batch_size):
-            self._pause_gate(callbacks)
-            batch = candidates[offset : offset + repair_batch_size]
-            raw = client.translate_batch(
-                TranslationRequest(
-                    texts=[
-                        (
-                            "原文：{source}\n"
-                            "当前译文：{current}\n"
-                            "请改写为自然简体中文字幕，只输出中文译文，不要保留日文假名。"
-                        ).format(
-                            source=segment.text,
-                            current=translations.get(segment.index, ""),
-                        )
-                        for segment in batch
-                    ],
-                    ids=[str(segment.index) for segment in batch],
-                    options=InfraTranslationOptions(
-                        source_language=source_lang,
-                        target_language=target_language,
-                        timeout_seconds=float(self.config.get().get("llm", {}).get("timeout", 60)),
-                        batch_size=len(batch),
-                        extra={
-                            "context": self._build_context(batch, segments, options),
-                            "glossary": glossary or {},
-                            "style": self.config.get().get("translation", {}).get("style", "natural_subtitle"),
-                            "max_context_chars": 6000 if options.context_strategy != "off" else 0,
-                        },
-                    ),
-                ),
-                check_interrupt=lambda: self._raise_if_interrupted(callbacks),
-            )
-            aligned = self._validate_and_align(batch, raw)
-            self._record_actual_provider(raw)
-            for segment in batch:
-                text = aligned.get(segment.index, "").strip()
-                # 二次修复仍含假名时不覆盖旧译文，让验证报告继续暴露残留风险。
-                if text and not KANA_RE.search(text):
-                    repaired[segment.index] = text
-            callbacks.on_progress(
-                88,
-                int((offset + len(batch)) / len(candidates) * 100),
-                f"已修复假名残留 {offset + len(batch)}/{len(candidates)}",
-                {"translated_count": len(translations), "total_segments": len(segments)},
-            )
-
-        if not repaired:
-            return translations
-        translations.update(repaired)
-        for segment in segments:
-            if segment.index not in repaired:
-                continue
-            cache_key = self.cache.key(segment.text, source_lang, target_language, glossary, client_model)
-            self.cache.set(cache_key, segment.text, repaired[segment.index], source_lang, target_language, client_model)
-        self.checkpoints.save(source_path, translations, namespace=client_model)
-        callbacks.on_batch_complete(repaired)
-        return translations
-
-    def _record_actual_provider(self, response) -> None:
-        provider = str(getattr(response, "provider", "") or "unknown")
-        model = str(getattr(response, "model", "") or provider)
+    def _adopt_provider_identity(self, provider: str, model: str) -> None:
+        provider = str(provider or "unknown")
+        model = str(model or provider)
         with self._provider_lock:
             if self.last_provider is not None and (provider, model) != (self.last_provider, self.last_model):
                 raise MixedTranslationProviderError(
@@ -475,6 +410,11 @@ class TranslationService:
             self.last_provider = provider
             self.last_model = model
             self.selected_model = model
+
+    def _record_actual_provider(self, response) -> None:
+        provider = str(getattr(response, "provider", "") or "unknown")
+        model = str(getattr(response, "model", "") or provider)
+        self._adopt_provider_identity(provider, model)
 
     def _raise_if_interrupted(self, callbacks: TaskCallbacks) -> None:
         if callbacks.should_stop():
@@ -536,7 +476,7 @@ class TranslationService:
         strategy = (
             f"{TRANSLATION_STRATEGY_VERSION}|batch={options.batch_size}|"
             f"chars={options.max_batch_chars}|ctx={options.context_strategy}:"
-            f"{options.context_before}:{options.context_after}"
+            f"{options.context_before}:{options.context_after}:gap={options.scene_gap_seconds:g}"
         )
         identity = canonical_translation_identity(
             source_signature=signature,
@@ -667,8 +607,23 @@ class TranslationService:
             if not zh:
                 continue
             cache_key = self.cache.key(segment.text, source_lang, target_language, glossary, model)
-            self.cache.set(cache_key, segment.text, zh, source_lang, target_language, model)
-        self.checkpoints.save(source_path, translations, namespace=model)
+            self.cache.set(
+                cache_key,
+                segment.text,
+                zh,
+                source_lang,
+                target_language,
+                model,
+                actual_provider=self.last_provider or "",
+                actual_model=self.last_model or "",
+            )
+        self.checkpoints.save(
+            source_path,
+            translations,
+            namespace=model,
+            actual_provider=self.last_provider or "",
+            actual_model=self.last_model or "",
+        )
         callbacks.on_batch_complete(result)
         callbacks.on_progress(
             80,

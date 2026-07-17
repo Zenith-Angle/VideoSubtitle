@@ -344,11 +344,49 @@ details.
 - Local ASR: SenseVoiceSmall, forced Japanese, 300-second progress chunks, exact
   timestamp clamping, and a 0.05-second numerical floor for short tokens.
 - Subtitle processing: conservative segmentation only; generative pre-plan,
-  post-plan, and predictive completion remain disabled.
-- Translation: thinking disabled, stable cue IDs, actual provider/model tracing,
-  and no automatic fallback to NLLB or another candidate that failed the quality
-  floor. NLLB remains available only as an explicit user-selected offline mode.
-- No tested local translator met the supplied Chinese subtitle's semantic floor.
-  The user has now authorized a budgeted DeepSeek comparison using only derived
-  Japanese text. Raw-ASR selection is intentionally completed first; no new
-  DeepSeek request is made before that winner and its source hash are frozen.
+  post-plan, predictive completion, and speculative ASR correction remain
+  disabled.
+- Translation: DeepSeek V4 Flash non-thinking, faithful/raw-direct prompt,
+  24-cue batches split at 30-second scene gaps, no extra batch-external context,
+  temperature 0.1, stable cue IDs, and no automatic fallback to a translator
+  that failed the quality floor. NLLB remains explicit opt-in only.
+
+## DeepSeek cumulative ablation
+
+The user authorized sending derived Japanese text only. Audio, video, the
+reference Chinese subtitle, API credentials, and evaluator data were not sent.
+Every run used dry-run budgeting first, sequential requests, strict numbered
+responses, `finish_reason=stop`, atomic cache/resume, and no silent fallback.
+
+Development tested three cumulative variants on 101 cues: raw direct; raw plus
+natural-subtitle style; and that style plus same-scene context. Two independent
+full-cue reviews agreed that the style-only candidate added unsupported
+specifics and meaning changes. Context improved several pronouns and broken
+phrases on development, so raw and context advanced to the unseen selection
+set while style-only was rejected.
+
+On 96 unseen selection cues, both reviewers reversed the development-only
+preference: context was more readable but added high-confidence action,
+speaker, time, and purpose errors in otherwise understandable source lines.
+Faithful raw-direct translation narrowly won when semantic fidelity was weighted
+above fluency. This is the central workflow result: extra generative context and
+"make it natural" instructions are not free quality; on this fixture they often
+turn ASR uncertainty into confident false detail.
+
+Raw-direct batch size 24 was then compared with batch size 8 on the same unseen
+selection set. It reduced logical requests from 17 to 10. The two reviewers
+found batch 24 non-inferior and slightly better overall: all Japanese residue
+was removed, one polarity error was fixed, and obvious broken Chinese cues
+fell, although one noisy source fragment was still over-completed. Batch 24 is
+therefore the frozen speed/quality setting.
+
+Across development and selection, 112 network requests used 35,125 prompt and
+7,434 completion tokens (42,559 total), all within the registered hard limits.
+At the official DeepSeek V4 Flash cache-miss rates observed on 2026-07-17, the
+estimated charge is approximately CNY 0.05. The final holdout was not read or
+translated during any of these choices.
+
+No tested local translator met the supplied Chinese subtitle's semantic floor.
+The frozen DeepSeek raw-direct pipeline now proceeds to the untouched holdout;
+production defaults are changed only after the development and selection gates,
+and the final claim remains limited to this fixture.

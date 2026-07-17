@@ -29,10 +29,10 @@ export const defaultConfig: AppConfig = {
     output_dir: "",
   },
   asr: {
-    preset: "large-v3-turbo",
-    asr_preset: "large-v3-turbo",
-    engine: "faster-whisper",
-    model: "large-v3-turbo",
+    preset: "sensevoice-optimized",
+    asr_preset: "sensevoice-optimized",
+    engine: "sensevoice",
+    model: "sensevoice",
     language: "auto",
     device: "auto",
     compute_type: "auto",
@@ -43,12 +43,14 @@ export const defaultConfig: AppConfig = {
     target_language: "zh",
     primary_profile: "deepseek_flash",
     fallback_chain: [],
-    batch_size: 512,
+    style: "faithful",
+    batch_size: 24,
     max_batch_chars: 0,
-    context_before: 24,
-    context_after: 6,
-    context_strategy: "partial",
-    max_retries: 3,
+    context_before: 0,
+    context_after: 0,
+    context_strategy: "off",
+    scene_gap_seconds: 30,
+    max_retries: 2,
     subtitle_planning: {
       enabled: false,
       preprocess_enabled: false,
@@ -93,7 +95,7 @@ export const defaultConfig: AppConfig = {
 };
 
 const jsonHeaders = { "Content-Type": "application/json" };
-const DEFAULT_ASR_PRESET = "large-v3-turbo";
+const DEFAULT_ASR_PRESET = "sensevoice-optimized";
 
 export function setSessionToken(token: string) {
   sessionToken = token;

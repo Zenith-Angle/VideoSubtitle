@@ -25,6 +25,22 @@ def test_translation_cache_key_includes_glossary_and_model(tmp_path) -> None:
     cache.set(key_a, "hello", "你好", "en", "zh", "model-a")
     assert cache.get(key_a) == "你好"
 
+    cache.set(
+        key_a,
+        "hello",
+        "您好",
+        "en",
+        "zh",
+        "model-a",
+        actual_provider="openai_compatible",
+        actual_model="deepseek-v4-flash-20260717",
+    )
+    assert cache.get_entry(key_a) == {
+        "translation": "您好",
+        "actual_provider": "openai_compatible",
+        "actual_model": "deepseek-v4-flash-20260717",
+    }
+
 
 def test_translation_cache_identity_includes_prompt_style_chain_and_target_without_key(tmp_path) -> None:
     cache = TranslationCache(tmp_path)
@@ -96,9 +112,21 @@ def test_checkpoint_store_isolates_namespaces_and_clears_source(tmp_path) -> Non
 
     store.save(source, {1: "你好"}, namespace="prompt-v1")
     store.save(source, {1: "您好"}, namespace="prompt-v2")
+    store.save(
+        source,
+        {1: "实际模型译文"},
+        namespace="prompt-v3",
+        actual_provider="openai_compatible",
+        actual_model="deepseek-v4-flash-actual",
+    )
 
     assert store.load(source, namespace="prompt-v1") == {1: "你好"}
     assert store.load(source, namespace="prompt-v2") == {1: "您好"}
+    assert store.load_record(source, namespace="prompt-v3") == (
+        {1: "实际模型译文"},
+        "openai_compatible",
+        "deepseek-v4-flash-actual",
+    )
 
     store.clear(source)
 

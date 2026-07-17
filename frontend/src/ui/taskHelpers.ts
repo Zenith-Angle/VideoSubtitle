@@ -87,8 +87,8 @@ export function modelFallback(models: ModelStatus[]) {
 }
 
 export function resolveAsrPreset(config: AppConfig) {
-  const preset = config.asr.preset || config.asr.asr_preset || config.asr.model || "large-v3-turbo";
-  return asrPresets.find((item) => item.value === preset) ?? asrPresets[0];
+  const preset = config.asr.preset || config.asr.asr_preset || config.asr.model || "sensevoice-optimized";
+  return asrPresets.find((item) => item.value === preset) ?? asrPresets[1];
 }
 
 export async function pickPath(directory: boolean): Promise<string | undefined> {
@@ -176,4 +176,3 @@ export function taskProgressCaption(task: TaskRecord, overallProgress: number) {
   }
   return `总进度 ${overallProgress}%`;
 }
-

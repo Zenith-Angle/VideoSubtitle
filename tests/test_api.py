@@ -19,8 +19,8 @@ def test_health_config_and_models(app) -> None:
     assert health["status"] == "online"
     assert health["legacy_status"] == "ok"
     cfg = client.get("/api/config").json()
-    assert cfg["asr"]["preset"] == "large-v3-turbo"
-    assert cfg["asr"]["engine"] == "faster-whisper"
+    assert cfg["asr"]["preset"] == "sensevoice-optimized"
+    assert cfg["asr"]["engine"] == "sensevoice"
     models = client.get("/api/models").json()
     assert any(item["key"] == "large-v3-turbo" for item in models)
     assert any(item["key"] == "sensevoice-optimized" for item in models)

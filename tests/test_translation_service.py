@@ -144,6 +144,44 @@ def test_build_batches_can_keep_whole_file_when_char_limit_disabled(config_manag
     assert service._build_batches(segments, options) == [segments]
 
 
+def test_build_batches_split_scenes_at_configured_gap(config_manager) -> None:
+    service = TranslationService(config_manager)
+    segments = [
+        SubtitleSegment(10, 0.0, 1.0, "a"),
+        SubtitleSegment(20, 2.0, 3.0, "b"),
+        SubtitleSegment(30, 32.999, 34.0, "c"),
+        SubtitleSegment(40, 64.0, 65.0, "d"),
+    ]
+    options = service._options()
+    options.batch_size = 0
+    options.scene_gap_seconds = 30.0
+
+    batches = service._build_batches(segments, options)
+
+    assert [[item.index for item in batch] for batch in batches] == [[10, 20, 30], [40]]
+
+
+def test_build_context_stays_in_scene_and_handles_nonsequential_ids(config_manager) -> None:
+    service = TranslationService(config_manager)
+    segments = [
+        SubtitleSegment(10, 0.0, 1.0, "a"),
+        SubtitleSegment(20, 2.0, 3.0, "b"),
+        SubtitleSegment(30, 33.0, 34.0, "c"),
+        SubtitleSegment(40, 35.0, 36.0, "d"),
+    ]
+    options = service._options()
+    options.context_strategy = "partial"
+    options.context_before = 3
+    options.context_after = 3
+    options.scene_gap_seconds = 30.0
+
+    left = service._build_context([segments[1]], segments, options)
+    right = service._build_context([segments[2]], segments, options)
+
+    assert left == [{"id": 10, "text": "a"}]
+    assert right == [{"id": 40, "text": "d"}]
+
+
 def test_build_batches_uses_large_batches_without_char_limit(config_manager) -> None:
     service = TranslationService(config_manager)
     segments = [
@@ -217,3 +255,13 @@ def test_translation_records_actual_provider_and_rejects_mixed_fallbacks(config_
             "ja",
             "zh",
         )
+
+
+def test_cached_actual_model_identity_is_enforced(config_manager) -> None:
+    service = TranslationService(config_manager)
+
+    service._adopt_provider_identity("openai-compatible", "deepseek-v4-flash-a")
+    service._adopt_provider_identity("openai-compatible", "deepseek-v4-flash-a")
+
+    with pytest.raises(RuntimeError, match="翻译 provider 在同一任务中发生切换"):
+        service._adopt_provider_identity("openai-compatible", "deepseek-v4-flash-b")
