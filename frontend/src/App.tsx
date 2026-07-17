@@ -43,9 +43,12 @@ export function App() {
     <main className="app-shell" data-theme={theme}>
       <WindowTitleBar />
       <header className="topbar">
-        <div>
-          <span className="eyebrow">VideoSubtitle</span>
-          <h1>字幕生成与翻译工作台</h1>
+        <div className="topbar-brand">
+          <img className="topbar-brand-logo" src="/videosubtitle-logo.svg" alt="" />
+          <div className="topbar-brand-copy">
+            <span className="eyebrow">VideoSubtitle</span>
+            <h1>字幕生成与翻译工作台</h1>
+          </div>
         </div>
         <div className="topbar-actions">
           {desktop ? (

@@ -1,4 +1,4 @@
-import { AppWindow, Copy, Minus, Square, X } from "lucide-react";
+import { Copy, Minus, Square, X } from "lucide-react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
@@ -48,7 +48,7 @@ export function WindowTitleBar() {
           if (event.button === 0 && event.detail === 1) void window.startDragging();
         }}
       >
-        <span className="window-app-mark"><AppWindow size={15} /></span>
+        <span className="window-app-mark"><img src="/videosubtitle-logo.svg" alt="" /></span>
         <span className="window-app-name">VideoSubtitle</span>
         <span className="window-app-context">字幕工作台</span>
       </div>

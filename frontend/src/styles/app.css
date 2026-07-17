@@ -117,8 +117,13 @@ button:disabled {
   width: 24px;
   height: 24px;
   border-radius: 6px;
-  color: #ffffff;
-  background: var(--accent);
+  overflow: hidden;
+}
+
+.window-app-mark img {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .window-app-name {
@@ -167,6 +172,24 @@ button:disabled {
   margin-bottom: 5px;
   color: var(--text-muted);
   font-size: 12px;
+}
+
+.topbar-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.topbar-brand-logo {
+  display: block;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+}
+
+.topbar-brand-copy {
+  min-width: 0;
 }
 
 h1,
