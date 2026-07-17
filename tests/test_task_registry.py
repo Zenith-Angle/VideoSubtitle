@@ -230,7 +230,10 @@ def test_advanced_workflow_forces_frozen_translation_policy(monkeypatch, config_
     assert cfg["translation"]["style"] == "faithful"
     assert cfg["translation"]["batch_size"] == 24
     assert cfg["translation"]["context_strategy"] == "off"
-    assert cfg["translation"]["subtitle_planning"]["enabled"] is False
+    assert cfg["translation"]["subtitle_planning"]["enabled"] is True
+    assert cfg["translation"]["subtitle_planning"]["preprocess_enabled"] is True
+    assert cfg["translation"]["subtitle_planning"]["postprocess_enabled"] is False
+    assert cfg["asr_consensus"]["enabled"] is True
     assert cfg["llm"]["fallback_chain"] == ["deepseek_flash"]
     assert task.translation_profile == "deepseek_flash"
 
@@ -515,3 +518,77 @@ def test_run_audio_reuses_media_pipeline_and_writes_audio_srt(monkeypatch, confi
     assert result.chinese_srt == tmp_path / "voice.srt"
     assert "你好" in result.chinese_srt.read_text(encoding="utf-8")
     assert not wav.exists()
+
+
+def test_advanced_media_uses_consensus_before_translation(monkeypatch, config_manager, tmp_path) -> None:
+    from video_subtitle.config.workflows import workflow_config_patch
+    from video_subtitle.domain.models import SubtitleSegment
+    from video_subtitle.services.subtitle_planning_service import SubtitlePlanningResult
+
+    source = tmp_path / "movie.mp4"
+    source.write_bytes(b"video")
+    wav = tmp_path / "prepared.wav"
+    wav.write_bytes(b"wav")
+    observed: dict[str, object] = {}
+    planning_stages: list[str] = []
+
+    monkeypatch.setattr(
+        "video_subtitle.services.audio_service.AudioService.extract_audio",
+        lambda self, video_path, progress_callback=None, should_stop=None: wav,
+    )
+
+    def fake_consensus(self, audio_path, media_path, callbacks):
+        observed["audio"] = audio_path
+        observed["media"] = media_path
+        self._selected_asr_identity = "asr-consensus-v2:sensevoice-optimized"
+        return (
+            [SubtitleSegment(1, 0.0, 1.0, "こんにちは", language="ja")],
+            "ja",
+            ["diagnostic warning"],
+            {"anchor_track_id": "primary", "candidate_artifacts": ["a.srt", "b.srt", "c.srt"]},
+        )
+
+    monkeypatch.setattr(
+        "video_subtitle.services.task_service.TaskService._run_asr_consensus",
+        fake_consensus,
+    )
+    def fake_plan(self, stage, segments, callbacks):
+        planning_stages.append(stage)
+        if stage == "pre":
+            raise AssertionError("media consensus must not run the single-track pre-planner")
+        return SubtitlePlanningResult(list(segments), [], {"enabled": False, "stage": stage})
+
+    monkeypatch.setattr(
+        "video_subtitle.services.task_service.TaskService._plan_subtitles",
+        fake_plan,
+    )
+    monkeypatch.setattr(
+        "video_subtitle.services.translation_service.TranslationService.translate",
+        lambda self, source_path, segments, source_lang, glossary, callbacks: {1: "你好"},
+    )
+
+    service = TaskService(config_manager, workflow_config_patch("advanced"))
+    result = service.run_video(source, None, DummyCallbacks())
+
+    assert observed == {"audio": wav, "media": source}
+    assert planning_stages == ["post"]
+    assert result.original_srt == tmp_path / "movie_jp.srt"
+    assert result.processing_summary["asr_consensus"]["anchor_track_id"] == "primary"
+    assert result.selected_asr_model == "asr-consensus-v2:sensevoice-optimized"
+    assert result.warnings == ["diagnostic warning"]
+
+
+def test_advanced_consensus_requests_use_requested_and_auto_language(config_manager) -> None:
+    from video_subtitle.config.workflows import workflow_config_patch
+
+    patch = workflow_config_patch("advanced")
+    patch["asr"] = {"preset": "sensevoice-optimized", "language": "ja"}
+    service = TaskService(config_manager, patch)
+
+    requests = service._asr_consensus_requests()
+
+    assert [(track_id, item["preset"], item["language"]) for track_id, item in requests] == [
+        ("primary", "sensevoice-optimized", "ja"),
+        ("sensevoice-auto", "sensevoice-optimized", "auto"),
+        ("large-v3-turbo", "large-v3-turbo", "ja"),
+    ]

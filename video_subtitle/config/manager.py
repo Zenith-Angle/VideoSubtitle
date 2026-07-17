@@ -112,7 +112,9 @@ def _migrate_existing_config(config: dict[str, Any], default: dict[str, Any]) ->
     workflow = migrated.get("workflow")
     raw_mode = workflow.get("mode") if isinstance(workflow, dict) else None
     if raw_mode not in WORKFLOW_MODES:
-        migrated["workflow"] = {"mode": "advanced"}
+        # Advanced now performs multiple ASR passes and remote consensus work.
+        # Legacy configs must opt in instead of silently inheriting the higher cost.
+        migrated["workflow"] = {"mode": "basic"}
         changed = True
 
     llm = migrated.setdefault("llm", {})

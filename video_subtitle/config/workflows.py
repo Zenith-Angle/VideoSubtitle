@@ -15,6 +15,37 @@ _PLANNING_DISABLED = {
     "predictive_completion": False,
 }
 
+_PLANNING_CONSERVATIVE_PRE = {
+    "enabled": True,
+    "preprocess_enabled": True,
+    "postprocess_enabled": False,
+    "predictive_completion": False,
+    "repair_threshold": 0.9,
+    "completion_threshold": 0.96,
+    "predictive_threshold": 1.0,
+    "max_expansion_ratio": 1.8,
+}
+
+_ASR_CONSENSUS = {
+    "basic": {"enabled": False},
+    "advanced": {
+        "enabled": True,
+        "candidates": [
+            {"id": "primary", "preset": "$primary", "language": "requested"},
+            {"id": "sensevoice-auto", "preset": "sensevoice-optimized", "language": "auto"},
+            {"id": "large-v3-turbo", "preset": "large-v3-turbo", "language": "requested"},
+        ],
+        "min_usable_tracks": 2,
+        "max_window_cues": 24,
+        "max_window_seconds": 60.0,
+        "scene_gap_seconds": 15.0,
+        "evidence_time_tolerance_seconds": 2.0,
+        "max_expansion_ratio": 1.8,
+        "schema_version": "asr-consensus-v2",
+        "prompt_version": "asr-consensus-prompt-v7",
+    },
+}
+
 _COMMON_TRANSLATION = {
     "enabled": True,
     "batch_size": 24,
@@ -41,6 +72,7 @@ _WORKFLOW_TRANSLATION = {
         **_COMMON_TRANSLATION,
         "style": "faithful",
         "segmentation_mode": "conservative",
+        "subtitle_planning": _PLANNING_CONSERVATIVE_PRE,
     },
 }
 
@@ -54,6 +86,7 @@ def workflow_config_patch(mode: object) -> dict[str, Any]:
     resolved = normalize_workflow_mode(mode)
     return {
         "workflow": {"mode": resolved},
+        "asr_consensus": copy.deepcopy(_ASR_CONSENSUS[resolved]),
         "translation": copy.deepcopy(_WORKFLOW_TRANSLATION[resolved]),
         "llm": {"fallback_chain": [DEEPSEEK_PROFILE_ID]},
     }

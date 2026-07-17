@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from video_subtitle.utils.file_utils import (
+    asr_candidate_srt_path,
     chinese_srt_path,
+    content_sha256,
     language_suffix,
     scan_inputs,
     should_skip_video,
@@ -13,6 +15,16 @@ def test_language_suffix_known_and_unknown_codes() -> None:
     assert language_suffix("ja") == "_jp"
     assert language_suffix("eng") == "_eng"
     assert language_suffix("pt-br") == "_pt-br"
+
+
+def test_asr_candidate_path_is_auditable_and_content_hash_is_stable(tmp_path) -> None:
+    media = tmp_path / "movie.mp4"
+    media.write_bytes(b"media-content")
+
+    assert asr_candidate_srt_path(media, 2, "sensevoice-optimized") == (
+        tmp_path / "movie_asr-2_sensevoice-optimized.srt"
+    )
+    assert content_sha256(media) == "7f57bbb7bcdffc8eddf34019f50a9363982933045603c3c2c8e3e86e20b16f0e"
 
 
 def test_chinese_srt_path_removes_language_suffix_when_video_exists(tmp_path) -> None:

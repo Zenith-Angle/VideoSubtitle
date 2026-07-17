@@ -26,6 +26,16 @@ def atomic_write_text(path: Path, text: str) -> None:
     tmp.replace(path)
 
 
+def content_sha256(path: Path, *, chunk_size: int = 1024 * 1024) -> str:
+    """Hash file content without loading large media into memory."""
+
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        while chunk := handle.read(chunk_size):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def language_suffix(language: str) -> str:
     mapping = {
         "zh": "_zh",
@@ -56,6 +66,16 @@ def original_srt_path(
 ) -> Path:
     stem = normalize_subtitle_stem(video_path.stem) if input_type == "subtitle" else video_path.stem
     return _output_path(video_path, output_dir) / f"{stem}{language_suffix(language)}.srt"
+
+
+def asr_candidate_srt_path(
+    media_path: Path,
+    position: int,
+    preset: str,
+    output_dir: Path | None = None,
+) -> Path:
+    token = sanitize_model_token(preset)
+    return _output_path(media_path, output_dir) / f"{media_path.stem}_asr-{position}_{token}.srt"
 
 
 def cleaned_srt_path(subtitle_path: Path, output_dir: Path | None = None) -> Path:

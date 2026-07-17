@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import collections
+import gc
 import re
 import tempfile
 import uuid
@@ -25,6 +26,20 @@ class AsrProvider(ABC):
     @abstractmethod
     def transcribe(self, audio_path: str | Path, options: AsrOptions) -> AsrTranscript:
         """识别音频并返回标准化结果。"""
+
+    def close(self) -> None:
+        """Release loaded model state held by this provider."""
+
+
+def _release_accelerator_cache() -> None:
+    gc.collect()
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
 
 
 def _import_optional(module_name: str, package_hint: str) -> Any:
@@ -309,6 +324,10 @@ class FasterWhisperProvider(AsrProvider):
             },
         )
 
+    def close(self) -> None:
+        self._models.clear()
+        _release_accelerator_cache()
+
 
 class SenseVoiceProvider(AsrProvider):
     name = "sensevoice"
@@ -440,6 +459,10 @@ class SenseVoiceProvider(AsrProvider):
             },
         )
 
+    def close(self) -> None:
+        self._model = None
+        _release_accelerator_cache()
+
 
 class WhisperXProvider(AsrProvider):
     name = "whisperx"
@@ -498,6 +521,10 @@ class WhisperXProvider(AsrProvider):
             model_name=options.model_name,
             metadata={"raw_keys": list(result.keys())},
         )
+
+    def close(self) -> None:
+        self._models.clear()
+        _release_accelerator_cache()
 
 
 def create_asr_provider(provider: str, model_dir: str | Path | None = None) -> AsrProvider:

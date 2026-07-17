@@ -26,6 +26,15 @@ def test_parse_write_and_detect_language(tmp_path) -> None:
     assert "你好" in out.read_text(encoding="utf-8")
 
 
+def test_parse_srt_treats_auto_as_language_detection(tmp_path) -> None:
+    path = tmp_path / "auto.srt"
+    path.write_text("1\n00:00:00,000 --> 00:00:01,000\nこれは日本語です\n", encoding="utf-8")
+
+    parsed = SubtitleService().parse_srt(path, "auto")
+
+    assert parsed[0].language == "ja"
+
+
 def test_output_path_rules(tmp_path) -> None:
     video = tmp_path / "movie.mp4"
     video.write_text("", encoding="utf-8")

@@ -99,7 +99,7 @@ export function normalizeWorkflowMode(value?: string): WorkflowMode {
 }
 
 export function workflowModeLabel(value?: string): string {
-  return normalizeWorkflowMode(value) === "advanced" ? "进阶" : "基础";
+  return normalizeWorkflowMode(value) === "advanced" ? "进阶共识" : "基础";
 }
 
 export function resolveWorkflowMode(config: AppConfig, draft?: Pick<DraftTask, "workflowMode">): WorkflowMode {
@@ -186,6 +186,7 @@ export function stageLabel(stage?: string) {
     pending: "准备中",
     extracting_audio: "提取音频",
     transcribing: "字幕识别",
+    asr_reconciling: "ASR 共识校对",
     post_processing: "整理字幕",
     writing_original: "写入原文",
     translating: "字幕翻译",
@@ -210,6 +211,9 @@ export function taskStageDetail(task: TaskRecord, stageProgress: number, overall
     }
     return `${stageProgress}% · 等待时间轴`;
   }
+  if (task.stage === "asr_reconciling") {
+    return `${stageProgress}% · 多路证据校对`;
+  }
   if (task.stage === "batch" && task.message) {
     return task.message;
   }
@@ -222,6 +226,9 @@ export function taskProgressCaption(task: TaskRecord, overallProgress: number) {
   }
   if (task.stage === "translating" && task.total_segments) {
     return `翻译 ${task.translated_count ?? 0} / ${task.total_segments} 条`;
+  }
+  if (task.stage === "asr_reconciling") {
+    return `ASR 共识校对 ${task.stage_progress ?? overallProgress}%`;
   }
   return `总进度 ${overallProgress}%`;
 }

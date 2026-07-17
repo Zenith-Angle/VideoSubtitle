@@ -20,6 +20,6 @@ describe("TaskList workflow badge", () => {
     );
 
     expect(screen.getAllByText("基础").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("进阶").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("进阶共识").length).toBeGreaterThan(0);
   });
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { defaultConfig, mergeConfig } from "../api/client";
-import { buildTaskPayload, resolveTaskSettings, type DraftTask } from "./taskHelpers";
+import { buildTaskPayload, resolveTaskSettings, stageLabel, taskProgressCaption, taskStageDetail, workflowModeLabel, type DraftTask } from "./taskHelpers";
 
 const draft: DraftTask = {
   inputPath: "C:\\media\\episode.mp4",
@@ -46,5 +46,19 @@ describe("task workflow settings", () => {
     expect(payload.asr_preset).toBe("whisperx-silero-optimized");
     expect(payload.source_language).toBe("ja");
     expect(payload.input_path).toBe(draft.inputPath);
+  });
+
+  it("renders the ASR consensus stage and advanced workflow precisely", () => {
+    const task = {
+      id: "task",
+      status: "running",
+      stage: "asr_reconciling",
+      stage_progress: 50,
+    };
+
+    expect(workflowModeLabel("advanced")).toBe("进阶共识");
+    expect(stageLabel("asr_reconciling")).toBe("ASR 共识校对");
+    expect(taskStageDetail(task, 50, 43)).toBe("50% · 多路证据校对");
+    expect(taskProgressCaption(task, 43)).toBe("ASR 共识校对 50%");
   });
 });

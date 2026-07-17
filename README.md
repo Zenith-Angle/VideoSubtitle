@@ -192,17 +192,19 @@ release/config.json
 
 实际解码能力取决于本机 `ffmpeg` 构建支持。
 
-## LLM Subtitle Planning
+## Advanced ASR Consensus
 
-影片字幕会在翻译前后各运行一次可选的 LLM 规划：
+进阶媒体任务使用可审计的多路识别与保守共识，不把三个模型当作等权真值：
 
-- 翻译前合并 ASR 切碎的词句、按对白语义拆分长句，并对高置信残句做受控补全。
-- 翻译后整理中文断句、短语气词、日文残留和异常长字幕。
-- LLM 只返回文本编辑与分段计划；时间轴由本地代码按整数毫秒计算，不能越过来源字幕区间或侵占下一条字幕。
-- `repair`、上下文 `completion` 和纯预测 `completion` 使用不同置信门槛。低置信建议保留在任务警告中，不会静默覆盖原文。
-- 规划只支持 OpenAI-compatible 和 Ollama Profile。只有本地 CT2/Google/Microsoft/MyMemory 时会保留确定性整理结果，并在任务中报告降级。
+- 用户选择的 ASR 是主时间轴；日语任务还会运行 SenseVoice `auto` 候选和一个诊断候选。
+- 三份原始候选以 `*_asr-<n>_<preset>.srt` 写入输出目录并生成 sidecar。候选按时间重叠对齐，不按 cue 序号硬拼。
+- 主时间轴必须通过严格的整轨结构门禁；辅助轨若只在局部出现长段、循环重复或重叠，则降级为逐窗口准入，只有与当前时间窗重叠且局部健康的 cue 才会提交给 LLM。
+- 至少两条轨在当前窗口可用时，LLM 才能逐 cue 纠错；每项改写必须引用真实的非主轨 cue，且新文本必须得到局部文本相似性支持，否则回退主轨。
+- LLM 永远不能修改时间轴或输出条数。共识原文继续使用项目约定的 `_jp.srt` 后缀，语言元数据使用 `ja`，再进入保真翻译。
+- 共识 cache 绑定音频内容 SHA-256、完整轨道时间/文本、ASR 参数和 LLM 身份。损坏、取消或请求失败不会留下可命中的部分结果。
+- 进阶共识会把健康 ASR 文本提交给配置的远程 LLM。需要完全本地处理时，应使用基础工作流或本地 completion profile。
 
-开关位于设置页的“LLM 字幕整理”“翻译前规划”“翻译后整理”和“预测补全残句”。详细阈值保存在 `translation.subtitle_planning`。
+已有 SRT 输入仍可运行保守的单源异常规划；预测补写和翻译后自然化默认关闭。翻译层还会拒绝连续源文回显和大段目标语言残留，失败批次只做有限二分重试，不能写入 cache/checkpoint。
 
 ## Development
 
@@ -271,6 +273,7 @@ The public package is written only under `artifacts/`; local `config.json`, cach
 - 新增“是否翻译”开关。
 - 公开 Release 使用独立脱敏发布包，并显式标注运行时完整性。
 - 新增基础/进阶工作流，可在任务创建时独立选择。
+- 进阶媒体任务新增三路 ASR 审计、结构门禁、证据约束的 LLM 共识和翻译回显保护。
 - 默认使用 SenseVoice 自动识别，并支持任务级切换日语和其他 ASR preset。
 
 ## License

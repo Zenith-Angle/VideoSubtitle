@@ -13,9 +13,11 @@ def test_basic_workflow_is_simple_natural_deepseek_pipeline() -> None:
     assert translation["segmentation_mode"] == "basic"
     assert translation["style"] == "natural_subtitle"
     assert translation["subtitle_planning"]["enabled"] is False
+    assert patch["asr_consensus"]["enabled"] is False
 
 
 def test_advanced_workflow_matches_frozen_research_settings() -> None:
+    patch = workflow_config_patch("advanced")
     translation = workflow_translation_settings("advanced")
 
     assert translation["segmentation_mode"] == "conservative"
@@ -27,3 +29,12 @@ def test_advanced_workflow_matches_frozen_research_settings() -> None:
     assert translation["context_after"] == 0
     assert translation["max_retries"] == 2
     assert translation["fallback_chain"] == []
+    assert translation["subtitle_planning"]["preprocess_enabled"] is True
+    assert translation["subtitle_planning"]["postprocess_enabled"] is False
+    assert translation["subtitle_planning"]["predictive_completion"] is False
+    assert patch["asr_consensus"]["enabled"] is True
+    assert patch["asr_consensus"]["candidates"] == [
+        {"id": "primary", "preset": "$primary", "language": "requested"},
+        {"id": "sensevoice-auto", "preset": "sensevoice-optimized", "language": "auto"},
+        {"id": "large-v3-turbo", "preset": "large-v3-turbo", "language": "requested"},
+    ]

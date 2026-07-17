@@ -44,6 +44,8 @@ def format_timestamp(value: float) -> str:
 class SubtitleService:
     def parse_srt(self, path: Path, source_lang: str | None = None) -> list[SubtitleSegment]:
         text = path.read_text(encoding="utf-8-sig")
+        requested_language = str(source_lang or "").strip().lower().replace("_", "-")
+        explicit_language = source_lang if requested_language not in {"", "auto", "unknown"} else None
         segments: list[SubtitleSegment] = []
         for match in SRT_BLOCK_RE.finditer(text.strip()):
             content = re.sub(r"\s+", " ", match.group("text").strip())
@@ -53,12 +55,12 @@ class SubtitleService:
                     start=parse_timestamp(match.group("start")),
                     end=parse_timestamp(match.group("end")),
                     text=content,
-                    language=source_lang or "auto",
+                    language=explicit_language or "auto",
                 )
             )
         if not segments:
             raise ValueError(f"SRT 文件无法解析或没有字幕段: {path}")
-        language = source_lang or self.detect_language(segments)
+        language = explicit_language or self.detect_language(segments)
         for segment in segments:
             segment.language = language
         return segments

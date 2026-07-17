@@ -109,17 +109,17 @@ def test_legacy_default_nllb_fallback_is_removed_on_load(tmp_path) -> None:
 
     assert cfg["llm"]["fallback_chain"] == ["deepseek_flash"]
     assert cfg["translation"]["fallback_chain"] == []
-    assert cfg["workflow"]["mode"] == "advanced"
+    assert cfg["workflow"]["mode"] == "basic"
 
 
-def test_existing_empty_config_migrates_to_advanced_and_persists(tmp_path) -> None:
+def test_existing_empty_config_migrates_to_basic_and_persists(tmp_path) -> None:
     config_file = tmp_path / "config.json"
     config_file.write_text("", encoding="utf-8")
 
     cfg = ConfigManager(AppPaths(app_root=tmp_path, config_file=config_file)).get()
 
-    assert cfg["workflow"]["mode"] == "advanced"
-    assert json.loads(config_file.read_text(encoding="utf-8"))["workflow"]["mode"] == "advanced"
+    assert cfg["workflow"]["mode"] == "basic"
+    assert json.loads(config_file.read_text(encoding="utf-8"))["workflow"]["mode"] == "basic"
 
 
 def test_update_without_workflow_keeps_current_mode(config_manager) -> None:

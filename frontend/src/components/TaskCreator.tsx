@@ -196,12 +196,12 @@ export function TaskCreator({
       <input ref={fileInputRef} className="visually-hidden" type="file" accept={acceptedFiles} multiple={draft.mode === "batch"} onChange={handleBrowserPick} />
       <div className="task-options">
         <label className="field">
-          <span>ASR Preset</span>
+          <span>{resolvedSettings.workflowMode === "advanced" ? "主时间轴 ASR" : "ASR Preset"}</span>
           <select
             value={resolvedSettings.asrPreset.value}
             disabled={draft.mode === "subtitle"}
             onChange={(event) => setDraft({ ...draft, asrPreset: event.target.value })}
-            aria-label="任务 ASR Preset"
+            aria-label={resolvedSettings.workflowMode === "advanced" ? "任务主时间轴 ASR" : "任务 ASR Preset"}
           >
             {asrPresets.map((preset) => <option key={preset.value} value={preset.value}>{preset.label}</option>)}
           </select>

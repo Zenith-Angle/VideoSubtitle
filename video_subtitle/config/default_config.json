@@ -42,6 +42,22 @@
     "vad_filter": true,
     "beam_size": 5
   },
+  "asr_consensus": {
+    "enabled": false,
+    "candidates": [
+      {"id": "primary", "preset": "$primary", "language": "requested"},
+      {"id": "sensevoice-auto", "preset": "sensevoice-optimized", "language": "auto"},
+      {"id": "large-v3-turbo", "preset": "large-v3-turbo", "language": "requested"}
+    ],
+    "min_usable_tracks": 2,
+    "max_window_cues": 24,
+    "max_window_seconds": 60.0,
+    "scene_gap_seconds": 15.0,
+    "evidence_time_tolerance_seconds": 2.0,
+    "max_expansion_ratio": 1.8,
+    "schema_version": "asr-consensus-v2",
+    "prompt_version": "asr-consensus-prompt-v7"
+  },
   "translation": {
     "enabled": true,
     "style": "natural_subtitle",

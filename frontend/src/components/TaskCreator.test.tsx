@@ -47,4 +47,25 @@ describe("TaskCreator workflow controls", () => {
     expect((screen.getByLabelText("任务识别语言") as HTMLSelectElement).value).toBe("auto");
     expect((screen.getByLabelText("任务 ASR Preset") as HTMLSelectElement).disabled).toBe(true);
   });
+
+  it("labels the selected preset as the advanced anchor timeline", () => {
+    const draft: DraftTask = {
+      inputPath: "episode.mp4",
+      outputDir: "",
+      mode: "video",
+      workflowMode: "advanced",
+    };
+    render(
+      <TaskCreator
+        config={defaultConfig}
+        draft={draft}
+        setDraft={vi.fn()}
+        onCreate={vi.fn()}
+        onCreateUploads={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByLabelText("任务主时间轴 ASR")).toBeTruthy();
+    expect(screen.getByText("主时间轴 ASR")).toBeTruthy();
+  });
 });

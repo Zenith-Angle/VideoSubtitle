@@ -7,6 +7,7 @@ class TaskStage(StrEnum):
     PENDING = "pending"
     EXTRACTING_AUDIO = "extracting_audio"
     TRANSCRIBING = "transcribing"
+    ASR_RECONCILING = "asr_reconciling"
     POST_PROCESSING = "post_processing"
     WRITING_ORIGINAL = "writing_original"
     TRANSLATING = "translating"

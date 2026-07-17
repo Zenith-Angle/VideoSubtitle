@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import re
 import threading
+from dataclasses import replace
 from pathlib import Path
 
 from video_subtitle.config.manager import ConfigManager
 from video_subtitle.domain.models import SubtitleSegment
 from video_subtitle.infra.asr_providers import create_asr_provider
 from video_subtitle.infra.model_assets import resolve_asr_preset
-from video_subtitle.infra.models import AsrOptions
+from video_subtitle.infra.models import AsrOptions, AsrTranscript
 
 
 class ASRService:
@@ -25,6 +27,32 @@ class ASRService:
         progress_callback=None,
         asr_config_override: dict | None = None,
     ) -> list[SubtitleSegment]:
+        transcript = self.transcribe_transcript(
+            audio_path,
+            progress_callback,
+            asr_config_override=asr_config_override,
+        )
+        asr_config = {**self.config.get().get("asr", {}), **(asr_config_override or {})}
+        return [
+            SubtitleSegment(
+                index=index,
+                start=item.start,
+                end=item.end,
+                text=item.text,
+                language=transcript.language or asr_config.get("language") or "auto",
+            )
+            for index, item in enumerate(transcript.segments, start=1)
+            if item.text.strip()
+        ]
+
+    def transcribe_transcript(
+        self,
+        audio_path: Path,
+        progress_callback=None,
+        asr_config_override: dict | None = None,
+    ) -> AsrTranscript:
+        """Run one preset while retaining provider metadata for consensus callers."""
+
         asr_config = {**self.config.get().get("asr", {}), **(asr_config_override or {})}
         preset = resolve_asr_preset(
             asr_config.get("preset") or asr_config.get("asr_preset"),
@@ -63,18 +91,42 @@ class ASRService:
                     extra=extra,
                 ),
             )
-            segments = [
-                SubtitleSegment(
-                    index=index,
-                    start=item.start,
-                    end=item.end,
-                    text=item.text,
-                    language=transcript.language or asr_config.get("language") or "auto",
-                )
-                for index, item in enumerate(transcript.segments, start=1)
-                if item.text.strip()
-            ]
-            return segments
+        reported_language = str(transcript.language or "").strip().lower().replace("_", "-")
+        if reported_language in {"", "auto", "unknown"}:
+            sample = "\n".join(item.text for item in transcript.segments[:20])
+            if re.search(r"[\u3040-\u30ff]", sample):
+                transcript = replace(transcript, language="ja")
+            elif re.search(r"[\uac00-\ud7af]", sample):
+                transcript = replace(transcript, language="ko")
+            elif re.search(r"[\u4e00-\u9fff]", sample):
+                transcript = replace(transcript, language="zh")
+            elif re.search(r"[A-Za-z]", sample):
+                transcript = replace(transcript, language="en")
+        return transcript
+
+    def release_provider(self, asr_config_override: dict | None = None) -> None:
+        """Drop one loaded provider so sequential consensus passes do not retain GPU state."""
+
+        asr_config = {**self.config.get().get("asr", {}), **(asr_config_override or {})}
+        preset = resolve_asr_preset(
+            asr_config.get("preset") or asr_config.get("asr_preset"),
+            engine=asr_config.get("engine"),
+            model=asr_config.get("model"),
+        )
+        with self._semaphore:
+            provider = self._providers.pop((preset.provider, preset.model_name), None)
+            close = getattr(provider, "close", None)
+            if callable(close):
+                close()
+
+    def release_all(self) -> None:
+        with self._semaphore:
+            providers = list(self._providers.values())
+            self._providers.clear()
+            for provider in providers:
+                close = getattr(provider, "close", None)
+                if callable(close):
+                    close()
 
     def _provider(self, engine: str, model: str):
         key = (engine, model)
