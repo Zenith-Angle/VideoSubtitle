@@ -19,6 +19,7 @@ def serialize_batch(batch) -> BatchResponse:
         completed=batch.completed,
         child_task_ids=batch.child_task_ids,
         error=batch.error,
+        content_profile=batch.content_profile,
     )
 
 
@@ -27,7 +28,7 @@ def create_batch(request: CreateBatchRequest) -> BatchResponse:
     directory = Path(request.directory_path)
     if not directory.exists() or not directory.is_dir():
         raise HTTPException(status_code=404, detail=f"目录不存在: {directory}")
-    return serialize_batch(get_state().batches.create(directory))
+    return serialize_batch(get_state().batches.create(directory, content_profile=request.content_profile))
 
 
 @router.get("/batch_tasks/{batch_id}", response_model=BatchResponse)

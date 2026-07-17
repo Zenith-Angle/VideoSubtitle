@@ -89,3 +89,51 @@ def test_fallback_completion_uses_next_provider() -> None:
     response = client.complete("prompt")
     assert response.text == '{"ok":true}'
     assert [attempt.ok for attempt in client.last_attempts] == [False, True]
+
+
+def test_openai_completion_sends_full_request_overrides_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[dict] = []
+
+    class Response:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self):
+            return {"choices": [{"message": {"content": "{\"changes\":[]}"}, "finish_reason": "stop"}]}
+
+    def post(*args, **kwargs):
+        captured.append(kwargs)
+        return Response()
+
+    monkeypatch.setattr("video_subtitle.infra.completion_clients.httpx.post", post)
+    client = OpenAICompatibleCompletionClient(OpenAICompletionConfig("http://llm", "sk-test", "model"))
+    response = client.complete(
+        "prompt",
+        max_tokens=8192,
+        response_format={"type": "json_object"},
+        thinking="enabled",
+        reasoning_effort="max",
+        timeout=900,
+    )
+
+    assert response.finish_reason == "stop"
+    assert len(captured) == 1
+    assert captured[0]["json"]["max_tokens"] == 8192
+    assert captured[0]["json"]["response_format"] == {"type": "json_object"}
+    assert captured[0]["json"]["thinking"] == {"type": "enabled"}
+    assert captured[0]["json"]["reasoning_effort"] == "max"
+    assert captured[0]["timeout"] == 900
+
+
+def test_openai_completion_rejects_truncated_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Response:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self):
+            return {"choices": [{"message": {"content": "{}"}, "finish_reason": "length"}]}
+
+    monkeypatch.setattr("video_subtitle.infra.completion_clients.httpx.post", lambda *args, **kwargs: Response())
+    client = OpenAICompatibleCompletionClient(OpenAICompletionConfig("http://llm", "sk-test", "model"))
+    with pytest.raises(ProviderUnavailableError, match="finish_reason=length"):
+        client.complete("prompt")

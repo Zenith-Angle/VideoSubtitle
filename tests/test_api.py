@@ -378,6 +378,7 @@ def test_create_task_passes_asr_preset_to_registry(app, tmp_path, monkeypatch) -
             "asr_model": "large-v3-turbo",
             "source_language": "ja",
             "workflow_mode": "advanced",
+            "content_profile": "jav",
         },
     )
 
@@ -387,3 +388,33 @@ def test_create_task_passes_asr_preset_to_registry(app, tmp_path, monkeypatch) -
     assert created["asr_engine"] == "whisperx"
     assert created["source_lang"] == "ja"
     assert created["workflow_mode"] == "advanced"
+    assert created["content_profile"] == "jav"
+
+
+def test_standalone_batch_api_propagates_content_profile(app, tmp_path, monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_create(directory, **kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            batch_id="batch-jav",
+            directory=directory,
+            status=SimpleNamespace(value="running"),
+            total=0,
+            completed=0,
+            child_task_ids=[],
+            error=None,
+            content_profile=kwargs["content_profile"],
+        )
+
+    import video_subtitle.api.routes.batch as batch_route
+
+    monkeypatch.setattr(batch_route.get_state().batches, "create", fake_create)
+    response = authenticated_client(app).post(
+        "/api/batch_tasks",
+        json={"directory_path": str(tmp_path), "content_profile": "jav"},
+    )
+
+    assert response.status_code == 200
+    assert captured["content_profile"] == "jav"
+    assert response.json()["content_profile"] == "jav"

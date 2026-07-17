@@ -89,7 +89,13 @@ export function App() {
           <LogPanel logs={logs} recentLogCount={recentLogCount} onClear={actions.clearLogs} />
         </section>
         <aside className="right-rail">
-          <ConfigPanel config={config} setConfig={actions.setConfig} onSave={actions.saveConfig} />
+          <ConfigPanel
+            config={config}
+            contentProfile={draft.contentProfile === "jav" ? "jav" : "general"}
+            setContentProfile={(contentProfile) => setDraft({ ...draft, contentProfile })}
+            setConfig={actions.setConfig}
+            onSave={actions.saveConfig}
+          />
         </aside>
       </div>
     </main>

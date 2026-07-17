@@ -14,6 +14,9 @@ def test_basic_workflow_is_simple_natural_deepseek_pipeline() -> None:
     assert translation["style"] == "natural_subtitle"
     assert translation["subtitle_planning"]["enabled"] is False
     assert patch["asr_consensus"]["enabled"] is False
+    assert patch["llm"]["profiles"]["deepseek_flash"]["thinking"] == "enabled"
+    assert patch["llm"]["profiles"]["deepseek_flash"]["reasoning_effort"] == "max"
+    assert patch["llm"]["timeout"] == 300
 
 
 def test_advanced_workflow_matches_frozen_research_settings() -> None:
@@ -33,6 +36,9 @@ def test_advanced_workflow_matches_frozen_research_settings() -> None:
     assert translation["subtitle_planning"]["postprocess_enabled"] is False
     assert translation["subtitle_planning"]["predictive_completion"] is False
     assert patch["asr_consensus"]["enabled"] is True
+    assert patch["asr_consensus"]["request_scope"] == "full"
+    assert patch["asr_consensus"]["full_thinking"] == "enabled"
+    assert patch["asr_consensus"]["full_reasoning_effort"] == "max"
     assert patch["asr_consensus"]["candidates"] == [
         {"id": "primary", "preset": "$primary", "language": "requested"},
         {"id": "sensevoice-auto", "preset": "sensevoice-optimized", "language": "auto"},

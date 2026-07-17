@@ -10,6 +10,7 @@ export type TaskStatus =
 
 export type TaskKind = "video" | "audio" | "subtitle" | "batch";
 export type WorkflowMode = "basic" | "advanced";
+export type ContentProfile = "general" | "jav";
 
 export interface HealthResponse {
   status: BackendStatus | string;
@@ -24,6 +25,7 @@ export interface SubtitleTaskRequest {
   output_dir?: string;
   kind: TaskKind;
   workflow_mode: WorkflowMode;
+  content_profile: ContentProfile;
   source_language: string;
   target_language: string;
   asr_preset: string;
@@ -53,6 +55,7 @@ export interface TaskRecord {
   input_path?: string;
   status: TaskStatus | string;
   workflow_mode?: WorkflowMode | string;
+  content_profile?: ContentProfile | string;
   stage?: string;
   progress?: number;
   overall_progress?: number;

@@ -167,6 +167,19 @@ def test_client_model_identity_uses_effective_sakura_prompt(config_manager) -> N
     assert SAKURA_SYSTEM_PROMPT in identity
 
 
+def test_client_model_identity_isolates_jav_content_prompt(config_manager) -> None:
+    service = TranslationService(config_manager)
+    client = type("Client", (), {"clients": []})()
+    segments = [SubtitleSegment(1, 0, 1, "A")]
+    general = service._client_model(client, service._options(), segments, source_lang="ja")
+
+    config_manager.update({"content_profile": "jav"})
+    jav = service._client_model(client, service._options(), segments, source_lang="ja")
+
+    assert general != jav
+    assert "JAV 成人内容翻译规则" in jav
+
+
 def test_build_batches_can_keep_whole_file_when_char_limit_disabled(config_manager) -> None:
     service = TranslationService(config_manager)
     segments = [

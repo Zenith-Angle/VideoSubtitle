@@ -66,6 +66,7 @@ def _create_batch_with_options(registry, path: Path, request: CreateTaskRequest)
         "asr_engine": request.asr_engine,
         "asr_model": request.asr_model,
         "workflow_mode": request.workflow_mode,
+        "content_profile": request.content_profile,
     }
     params = inspect.signature(registry.create).parameters
     if any(parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in params.values()):
@@ -173,6 +174,7 @@ def _create_task_with_options(registry, path: Path, input_type: InputType, reque
         "translation_profile": request.translation_profile,
         "fallback_chain": request.fallback_chain,
         "workflow_mode": request.workflow_mode,
+        "content_profile": request.content_profile,
     }
     params = inspect.signature(registry.create).parameters
     accepts_kwargs = any(parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in params.values())

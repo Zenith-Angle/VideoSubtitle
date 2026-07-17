@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from video_subtitle.config.content_profiles import normalize_content_profile
 from video_subtitle.config.workflows import DEEPSEEK_PROFILE_ID, normalize_workflow_mode
 from video_subtitle.domain.enums import InputType, TaskStatus
 from video_subtitle.services.task_service import TaskRegistry
@@ -29,6 +30,7 @@ class BatchTask:
     translation_profile: str | None = None
     fallback_chain: list[str] = field(default_factory=list)
     workflow_mode: str = "basic"
+    content_profile: str = "general"
     thread: threading.Thread | None = field(default=None, repr=False)
     cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
     pause_event: threading.Event = field(default_factory=threading.Event, repr=False)
@@ -72,6 +74,7 @@ class BatchTask:
                 "translation_profile": self.translation_profile,
                 "fallback_chain": list(self.fallback_chain),
                 "workflow_mode": self.workflow_mode,
+                "content_profile": self.content_profile,
                 "error": self.error,
                 "result": None,
                 "child_task_ids": list(self.child_task_ids),
@@ -98,12 +101,14 @@ class BatchRegistry:
         asr_engine: str | None = None,
         asr_model: str | None = None,
         workflow_mode: str | None = None,
+        content_profile: str = "general",
     ) -> BatchTask:
         config = getattr(self.tasks, "config", None)
         getter = getattr(config, "get", None)
         configured = getter() if getter else {}
         configured_mode = configured.get("workflow", {}).get("mode", "basic")
         effective_mode = normalize_workflow_mode(workflow_mode, default=normalize_workflow_mode(configured_mode))
+        effective_content_profile = normalize_content_profile(content_profile)
         batch = BatchTask(
             uuid.uuid4().hex,
             directory,
@@ -112,6 +117,7 @@ class BatchRegistry:
             translation_profile=DEEPSEEK_PROFILE_ID,
             fallback_chain=[],
             workflow_mode=effective_mode,
+            content_profile=effective_content_profile,
         )
         with self._lock:
             self._batches[batch.batch_id] = batch
@@ -126,6 +132,7 @@ class BatchRegistry:
             "asr_engine": asr_engine,
             "asr_model": asr_model,
             "workflow_mode": effective_mode,
+            "content_profile": effective_content_profile,
         }
 
         def runner() -> None:

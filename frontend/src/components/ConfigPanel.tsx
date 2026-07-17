@@ -1,6 +1,6 @@
-import { ChevronDown, ChevronUp, Eye, EyeOff, Loader2, Plus, Save, Settings2, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronUp, Clapperboard, Eye, EyeOff, Loader2, Plus, Save, Settings2, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import type { AppConfig, LlmProfile } from "../api/types";
+import type { AppConfig, ContentProfile, LlmProfile } from "../api/types";
 import { asrPresets, languages, normalizeWorkflowMode, resolveAsrPreset } from "../ui/taskHelpers";
 
 const providerLabels: Record<string, string> = {
@@ -13,8 +13,10 @@ function isRemoteProvider(provider: string) {
   return provider === "openai_compatible" || provider === "openai-completions";
 }
 
-export function ConfigPanel({ config, setConfig, onSave }: {
+export function ConfigPanel({ config, contentProfile, setContentProfile, setConfig, onSave }: {
   config: AppConfig;
+  contentProfile: ContentProfile;
+  setContentProfile: (profile: ContentProfile) => void;
   setConfig: (config: AppConfig) => void;
   onSave: (config: AppConfig) => Promise<void>;
 }) {
@@ -104,6 +106,21 @@ export function ConfigPanel({ config, setConfig, onSave }: {
               {workflowMode === "basic" ? "基础" : "进阶"}
             </button>
           ))}
+        </div>
+      </div>
+      <div className="content-label-setting">
+        <span className="subheading">内容标签</span>
+        <div className="content-label-list" aria-label="内容标签">
+          <button
+            className={contentProfile === "jav" ? "active" : ""}
+            type="button"
+            aria-label="JAV 内容标签"
+            aria-pressed={contentProfile === "jav"}
+            onClick={() => setContentProfile(contentProfile === "jav" ? "general" : "jav")}
+          >
+            <Clapperboard size={13} aria-hidden="true" />
+            JAV
+          </button>
         </div>
       </div>
       <div className="config-grid">

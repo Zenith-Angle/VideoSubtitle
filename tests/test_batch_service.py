@@ -140,8 +140,11 @@ def test_batch_propagates_effective_workflow_to_children(tmp_path) -> None:
     (tmp_path / "a.srt").write_text("", encoding="utf-8")
     tasks = CapturingRegistry()
 
-    batch = BatchRegistry(tasks).create(tmp_path)
+    batch = BatchRegistry(tasks).create(tmp_path, content_profile="jav")
     wait_until(lambda: batch.status == TaskStatus.FINISHED)
 
     assert batch.workflow_mode == "advanced"
     assert tasks.kwargs[0]["workflow_mode"] == "advanced"
+    assert batch.content_profile == "jav"
+    assert batch.snapshot()["content_profile"] == "jav"
+    assert tasks.kwargs[0]["content_profile"] == "jav"

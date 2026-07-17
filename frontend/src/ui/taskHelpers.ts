@@ -1,5 +1,5 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import type { AppConfig, ModelStatus, SubtitleTaskRequest, TaskRecord, WorkflowMode } from "../api/types";
+import type { AppConfig, ContentProfile, ModelStatus, SubtitleTaskRequest, TaskRecord, WorkflowMode } from "../api/types";
 
 export type TaskMode = "video" | "audio" | "subtitle" | "batch";
 type ThemeMode = "light" | "dark";
@@ -9,6 +9,7 @@ export interface DraftTask {
   outputDir: string;
   mode: TaskMode;
   workflowMode?: WorkflowMode;
+  contentProfile?: ContentProfile;
   asrPreset?: string;
   sourceLanguage?: string;
 }
@@ -125,11 +126,13 @@ export function resolveTaskSettings(config: AppConfig, draft: DraftTask): Resolv
 
 export function buildTaskPayload(config: AppConfig, draft: DraftTask, desktop: boolean): SubtitleTaskRequest {
   const settings = resolveTaskSettings(config, draft);
+  const contentProfile: ContentProfile = draft.contentProfile === "jav" ? "jav" : "general";
   return {
     input_path: desktop ? draft.inputPath.trim() : undefined,
     output_dir: desktop ? draft.outputDir.trim() || undefined : undefined,
     kind: draft.mode,
     workflow_mode: settings.workflowMode,
+    content_profile: contentProfile,
     source_language: settings.sourceLanguage,
     target_language: config.translation.target_language,
     asr_preset: settings.asrPreset.value,

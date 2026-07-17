@@ -334,6 +334,43 @@ h2 {
   margin-top: 0;
 }
 
+.content-label-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.content-label-list {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.content-label-list button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 52px;
+  height: 27px;
+  padding: 0 8px;
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+  color: var(--text-muted);
+  background: var(--control-bg);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.content-label-list button.active {
+  color: #ffffff;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
 .task-options {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

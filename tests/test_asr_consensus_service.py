@@ -25,10 +25,11 @@ class FakeCompletion:
         self.payload = payload
         self.calls = []
 
-    def complete(self, prompt, *, system_prompt="", check_interrupt=None, timeout=None):
+    def complete(self, prompt, *, system_prompt="", check_interrupt=None, timeout=None, **kwargs):
         if check_interrupt:
             check_interrupt()
         self.calls.append((prompt, system_prompt))
+        self.last_options = {"timeout": timeout, **kwargs}
         return type("Response", (), {"text": self.payload, "provider": "fake", "model": "fake-model"})()
 
 
@@ -259,3 +260,70 @@ def test_unhealthy_requested_anchor_switches_to_healthy_candidate():
     result = ASRConsensusService().consensus([bad_anchor, healthy], anchor_track_id="bad-anchor")
     assert result.summary["anchor_track_id"] == "healthy"
     assert result.summary["track_health"]["bad-anchor"]["usable"] is False
+
+
+def test_full_scope_sends_all_tracks_once_and_applies_supported_delta():
+    anchor = ASRTrack("primary", "sensevoice", "model-a", [(0, 1, "garbled"), (10, 11, "keep")], track_id="primary")
+    related = ASRTrack("auto", "sensevoice", "model-a", [(0, 1, "garbled"), (10, 11, "keep")], track_id="auto")
+    independent = ASRTrack("whisper", "whisperx", "model-b", [(0, 1, "correct"), (10, 11, "keep")], track_id="independent")
+    client = FakeCompletion('{"changes":[{"id":"1","text":"correct"}]}')
+    result = ASRConsensusService(
+        client,
+        ConsensusConfig(request_scope="full", max_window_cues=1, scene_gap_seconds=1),
+    ).consensus([anchor, related, independent], anchor_id="primary", content_profile="jav")
+
+    assert [item.text for item in result.segments] == ["correct", "keep"]
+    assert len(client.calls) == 1
+    request = json.loads(client.calls[0][0])
+    assert [item["track_id"] for item in request["tracks"]] == ["primary", "auto", "independent"]
+    assert all(len(item["cues"]) == 2 for item in request["tracks"])
+    assert "adult-video dialogue" in client.calls[0][1]
+    assert client.last_options["thinking"] == "enabled"
+    assert client.last_options["reasoning_effort"] == "max"
+    assert client.last_options["response_format"] == {"type": "json_object"}
+    assert result.summary["completion_requests"] == 1
+    assert result.summary["request_scope"] == "full"
+
+
+def test_full_scope_general_prompt_and_jav_cache_identity_are_isolated(tmp_path: Path):
+    anchor, aux = base_tracks()
+    general = FakeCompletion('{"changes":[]}')
+    ASRConsensusService(general, ConsensusConfig(request_scope="full", cache_dir=tmp_path)).consensus(
+        [anchor, aux], content_profile="general", media_fingerprint="same"
+    )
+    jav = FakeCompletion('{"changes":[]}')
+    ASRConsensusService(jav, ConsensusConfig(request_scope="full", cache_dir=tmp_path)).consensus(
+        [anchor, aux], content_profile="jav", media_fingerprint="same"
+    )
+
+    assert "adult-video dialogue" not in general.calls[0][1]
+    assert "adult-video dialogue" in jav.calls[0][1]
+    assert len(list(tmp_path.glob("*.json"))) == 2
+
+    cached_client = FakeCompletion('{"changes":[]}')
+    cached = ASRConsensusService(
+        cached_client,
+        ConsensusConfig(request_scope="full", cache_dir=tmp_path),
+    ).consensus([anchor, aux], content_profile="general", media_fingerprint="same")
+    assert cached.summary["cache_hit"] is True
+    assert cached.summary["completion_requests"] == 0
+    assert not cached_client.calls
+
+
+def test_full_scope_rejects_neighbor_copy_and_over_budget_without_extra_request():
+    anchor = track("anchor", [(0, 1, "bad"), (1.1, 2.1, "next")])
+    aux = track("aux", [(0, 1, "next"), (1.1, 2.1, "later")])
+    client = FakeCompletion('{"changes":[{"id":"1","text":"next"}]}')
+    result = ASRConsensusService(client, ConsensusConfig(request_scope="full")).consensus([anchor, aux])
+    assert [item.text for item in result.segments] == ["bad", "next"]
+    assert len(client.calls) == 1
+
+    blocked = FakeCompletion('{"changes":[]}')
+    fallback = ASRConsensusService(
+        blocked,
+        ConsensusConfig(request_scope="full", full_max_input_chars=10),
+    ).consensus([anchor, aux])
+    assert not blocked.calls
+    assert fallback.summary["completion_requests"] == 0
+    assert [item.text for item in fallback.segments] == ["bad", "next"]
+    assert any("completion 失败" in warning for warning in fallback.warnings)

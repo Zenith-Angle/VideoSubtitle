@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from video_subtitle.config.manager import ConfigManager
+from video_subtitle.config.content_profiles import translation_instructions
 from video_subtitle.domain.interfaces import TaskCallbacks
 from video_subtitle.domain.models import SubtitleSegment
 from video_subtitle.infra.errors import TranslationInterrupted
@@ -341,6 +342,9 @@ class TranslationService:
                             "style": self.config.get().get("translation", {}).get("style", "natural_subtitle"),
                             "max_context_chars": 6000 if context_options.context_strategy != "off" else 0,
                             "integrity_retry": integrity_retry,
+                            "content_instructions": translation_instructions(
+                                self.config.get().get("content_profile")
+                            ),
                         },
                     ),
                 ),
@@ -689,6 +693,9 @@ class TranslationService:
             provider_chain.append(descriptor)
         signature = self._segment_signature(segments)
         style = str(self.config.get().get("translation", {}).get("style", "natural_subtitle"))
+        content_prompt = translation_instructions(self.config.get().get("content_profile"))
+        if content_prompt:
+            prompts.append(content_prompt)
         strategy = (
             f"{TRANSLATION_STRATEGY_VERSION}|batch={options.batch_size}|"
             f"chars={options.max_batch_chars}|ctx={options.context_strategy}:"

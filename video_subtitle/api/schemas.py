@@ -20,6 +20,7 @@ class CreateTaskRequest(BaseModel):
     translation_profile: str | None = None
     fallback_chain: list[str] = Field(default_factory=list)
     workflow_mode: Literal["basic", "advanced"] | None = None
+    content_profile: Literal["general", "jav"] = "general"
     glossary: dict[str, str] = Field(default_factory=dict)
     output_dir: str | None = None
 
@@ -66,10 +67,12 @@ class TaskResponse(BaseModel):
     selected_asr_model: str | None = None
     selected_translation_model: str | None = None
     workflow_mode: Literal["basic", "advanced"] | None = None
+    content_profile: Literal["general", "jav"] = "general"
 
 
 class CreateBatchRequest(BaseModel):
     directory_path: str
+    content_profile: Literal["general", "jav"] = "general"
 
 
 class BatchResponse(BaseModel):
@@ -80,6 +83,7 @@ class BatchResponse(BaseModel):
     completed: int
     child_task_ids: list[str]
     error: str | None = None
+    content_profile: Literal["general", "jav"] = "general"
 
 
 class ConfigPatch(BaseModel):

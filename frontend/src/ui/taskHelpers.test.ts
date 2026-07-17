@@ -46,6 +46,13 @@ describe("task workflow settings", () => {
     expect(payload.asr_preset).toBe("whisperx-silero-optimized");
     expect(payload.source_language).toBe("ja");
     expect(payload.input_path).toBe(draft.inputPath);
+    expect(payload.content_profile).toBe("general");
+  });
+
+  it("sends JAV content profile when selected", () => {
+    const payload = buildTaskPayload(defaultConfig, { ...draft, contentProfile: "jav" }, true);
+
+    expect(payload.content_profile).toBe("jav");
   });
 
   it("renders the ASR consensus stage and advanced workflow precisely", () => {

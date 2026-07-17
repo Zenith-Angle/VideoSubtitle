@@ -25,6 +25,7 @@ class CompletionResponse:
     provider: str
     model: str = ""
     raw: Any = None
+    finish_reason: str = ""
 
 
 class CompletionClient(Protocol):
@@ -39,6 +40,10 @@ class CompletionClient(Protocol):
         system_prompt: str = "",
         check_interrupt: InterruptChecker | None = None,
         timeout: float | None = None,
+        max_tokens: int | None = None,
+        response_format: Mapping[str, Any] | None = None,
+        thinking: str | None = None,
+        reasoning_effort: str | None = None,
     ) -> CompletionResponse:
         ...
 
@@ -86,6 +91,10 @@ class OpenAICompatibleCompletionClient:
         system_prompt: str = "",
         check_interrupt: InterruptChecker | None = None,
         timeout: float | None = None,
+        max_tokens: int | None = None,
+        response_format: Mapping[str, Any] | None = None,
+        thinking: str | None = None,
+        reasoning_effort: str | None = None,
     ) -> CompletionResponse:
         _check_interrupt(check_interrupt)
         if not self.config.api_key:
@@ -101,13 +110,17 @@ class OpenAICompatibleCompletionClient:
             "model": self.config.model,
             "messages": messages,
             "temperature": 0.1,
-            "max_tokens": 4096,
+            "max_tokens": max_tokens or 4096,
             "stream": False,
         }
-        if self.config.thinking in {"enabled", "disabled"}:
-            payload["thinking"] = {"type": self.config.thinking}
-        if self.config.reasoning_effort:
-            payload["reasoning_effort"] = self.config.reasoning_effort
+        effective_thinking = thinking if thinking is not None else self.config.thinking
+        effective_effort = reasoning_effort if reasoning_effort is not None else self.config.reasoning_effort
+        if effective_thinking in {"enabled", "disabled"}:
+            payload["thinking"] = {"type": effective_thinking}
+        if effective_effort:
+            payload["reasoning_effort"] = effective_effort
+        if response_format is not None:
+            payload["response_format"] = dict(response_format)
         try:
             response = httpx.post(
                 f"{self.config.base_url.rstrip('/')}/chat/completions",
@@ -123,11 +136,16 @@ class OpenAICompatibleCompletionClient:
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
             raise ProviderUnavailableError(f"{self.name} 返回缺少 choices")
         message = choices[0].get("message")
+        finish_reason = str(choices[0].get("finish_reason") or "")
+        if finish_reason != "stop":
+            raise ProviderUnavailableError(
+                f"{self.name} 返回 finish_reason={finish_reason or 'missing'}，completion 不完整"
+            )
         content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(content, str) or not content.strip():
             raise ProviderUnavailableError(f"{self.name} 返回内容为空")
         _check_interrupt(check_interrupt)
-        return CompletionResponse(content, self.name, self.config.model, data)
+        return CompletionResponse(content, self.name, self.config.model, data, finish_reason)
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,6 +169,10 @@ class OllamaCompletionClient:
         system_prompt: str = "",
         check_interrupt: InterruptChecker | None = None,
         timeout: float | None = None,
+        max_tokens: int | None = None,
+        response_format: Mapping[str, Any] | None = None,
+        thinking: str | None = None,
+        reasoning_effort: str | None = None,
     ) -> CompletionResponse:
         _check_interrupt(check_interrupt)
         messages: list[dict[str, str]] = []
@@ -161,8 +183,12 @@ class OllamaCompletionClient:
             "model": self.config.model,
             "stream": False,
             "messages": messages,
-            "options": {"temperature": 0.1, "num_predict": 4096},
+            "options": {"temperature": 0.1, "num_predict": max_tokens or 4096},
         }
+        if thinking in {"enabled", "disabled"}:
+            payload["think"] = thinking == "enabled"
+        if response_format is not None:
+            payload["format"] = "json"
         if self.config.keep_alive is not None:
             payload["keep_alive"] = self.config.keep_alive
         try:
@@ -176,11 +202,16 @@ class OllamaCompletionClient:
         except Exception as exc:
             raise ProviderUnavailableError(_safe_error(self.name, exc)) from exc
         message = data.get("message") if isinstance(data, dict) else None
+        if isinstance(data, dict) and data.get("done") is False:
+            raise ProviderUnavailableError(f"{self.name} 返回未完成的 completion")
+        done_reason = str(data.get("done_reason") or "") if isinstance(data, dict) else ""
+        if done_reason in {"length", "max_tokens"}:
+            raise ProviderUnavailableError(f"{self.name} 返回 done_reason={done_reason}，completion 不完整")
         content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(content, str) or not content.strip():
             raise ProviderUnavailableError(f"{self.name} 返回内容为空")
         _check_interrupt(check_interrupt)
-        return CompletionResponse(content, self.name, self.config.model, data)
+        return CompletionResponse(content, self.name, self.config.model, data, done_reason)
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,6 +237,10 @@ class FallbackCompletionClient:
         system_prompt: str = "",
         check_interrupt: InterruptChecker | None = None,
         timeout: float | None = None,
+        max_tokens: int | None = None,
+        response_format: Mapping[str, Any] | None = None,
+        thinking: str | None = None,
+        reasoning_effort: str | None = None,
     ) -> CompletionResponse:
         self.last_attempts = []
         if not self.clients:
@@ -217,7 +252,16 @@ class FallbackCompletionClient:
             model = getattr(getattr(client, "config", None), "model", "")
             try:
                 try:
-                    result = client.complete(prompt, system_prompt=system_prompt, check_interrupt=check_interrupt, timeout=timeout)
+                    result = client.complete(
+                        prompt,
+                        system_prompt=system_prompt,
+                        check_interrupt=check_interrupt,
+                        timeout=timeout,
+                        max_tokens=max_tokens,
+                        response_format=response_format,
+                        thinking=thinking,
+                        reasoning_effort=reasoning_effort,
+                    )
                 except TypeError as exc:
                     # Small test/integration adapters often expose only prompt + check_interrupt.
                     if "unexpected keyword" not in str(exc) and "positional argument" not in str(exc):

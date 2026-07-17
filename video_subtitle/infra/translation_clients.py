@@ -286,6 +286,8 @@ class OpenAICompatibleClient(TranslationClient):
             raise ProviderUnavailableError("openai_compatible 缺少 api_key")
 
         max_output_tokens = max(512, len(request.texts) * 96 + 300)
+        if self.config.thinking == "enabled" or self.config.reasoning_effort == "max":
+            max_output_tokens = max(max_output_tokens, 8192)
         payload = {
             "model": self.config.model,
             "messages": [
@@ -536,6 +538,9 @@ def _format_numbered_prompt(texts: list[str], options: TranslationOptions) -> st
     parts.append("遇到破碎、疑似 ASR/OCR 错误的原文，只按可见文字翻译，不要凭空猜测或补写。")
     parts.append("每个输入条目必须对应一条输出，不合并、不拆分、不跳过。")
     parts.append("只输出连续的“序号. 译文”列表，每行一条，不输出解释、原文、上下文、JSON 或 Markdown。")
+    content_instructions = str(options.extra.get("content_instructions") or "").strip()
+    if content_instructions:
+        parts.append(content_instructions)
     if options.extra.get("integrity_retry"):
         parts.append(
             "完整性重试：上一次结果回显了源文或残留了源语言。即使内容破碎、露骨或难以判断，也必须逐条翻译为目标语言；不要复制待翻译原文。"
@@ -613,6 +618,9 @@ def _format_sakura_prompt(texts: list[str], options: TranslationOptions) -> str:
     parts = ["参考以下术语表（可为空，格式为src->dst #备注）："]
     if isinstance(glossary, dict):
         parts.extend(f"{source}->{target}" for source, target in glossary.items())
+    content_instructions = str(options.extra.get("content_instructions") or "").strip()
+    if content_instructions:
+        parts.append(content_instructions)
     parts.append("根据以上术语表的对应关系和备注，将下面的文本从日文翻译成简体中文：")
     parts.extend(texts)
     return "\n".join(parts)

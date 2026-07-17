@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from video_subtitle.config.manager import ConfigManager
+from video_subtitle.config.content_profiles import normalize_content_profile
 from video_subtitle.config.workflows import DEEPSEEK_PROFILE_ID, normalize_workflow_mode, workflow_config_patch
 from video_subtitle.domain.enums import InputType, TaskStage, TaskStatus
 from video_subtitle.domain.interfaces import TaskCallbacks
@@ -91,6 +92,7 @@ class ManagedTask(TaskCallbacks):
     translation_profile: str | None = None
     fallback_chain: list[str] = field(default_factory=list)
     workflow_mode: str = "basic"
+    content_profile: str = "general"
     config_snapshot: dict[str, Any] = field(default_factory=dict)
     upload_id: str | None = None
     _state_lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
@@ -180,6 +182,7 @@ class ManagedTask(TaskCallbacks):
                 "translation_profile": self.translation_profile,
                 "fallback_chain": list(self.fallback_chain),
                 "workflow_mode": self.workflow_mode,
+                "content_profile": self.content_profile,
                 "error": self.error,
                 "warnings": list(result.get("warnings", [])) if result else [],
                 "processing_summary": copy.deepcopy(result.get("processing_summary", {})) if result else {},
@@ -288,6 +291,7 @@ class TaskService:
             self._translation_config.get().get("workflow", {}).get("mode"),
             default="basic",
         )
+        self.content_profile = normalize_content_profile(self.task_config_patch.get("content_profile"))
         params = inspect.signature(TranslationService.__init__).parameters
         if "task_config_patch" in params:
             self.translation = TranslationService(self._translation_config, task_config_patch=self.task_config_patch)
@@ -608,7 +612,7 @@ class TaskService:
             callbacks.on_progress(
                 round(43 + 4 * pct / 100),
                 pct,
-                f"ASR 共识：已处理 {completed}/{count} 个窗口",
+                f"ASR 全片校正：{completed}/{count} 次请求",
             )
 
         result = self.asr_consensus.consensus(
@@ -618,6 +622,7 @@ class TaskService:
             media_fingerprint=fingerprint,
             check_interrupt=lambda: self._pause_gate(callbacks),
             progress_callback=report_consensus,
+            content_profile=self.content_profile,
         )
         selected_track_id = str(result.summary.get("anchor_track_id") or "")
         selected_track = next((track for track in tracks if track.track_id == selected_track_id), None)
@@ -912,11 +917,14 @@ class TaskRegistry:
         fallback_chain: list[str] | None = None,
         upload_id: str | None = None,
         workflow_mode: str | None = None,
+        content_profile: str = "general",
     ) -> ManagedTask:
         configured_mode = self.config.get().get("workflow", {}).get("mode", "basic")
         effective_mode = normalize_workflow_mode(workflow_mode, default=normalize_workflow_mode(configured_mode))
+        effective_content_profile = normalize_content_profile(content_profile)
         effective_output_dir = Path(output_dir) if output_dir else None
         task_config_patch = workflow_config_patch(effective_mode)
+        task_config_patch["content_profile"] = effective_content_profile
         task_config_patch["output_dir"] = str(effective_output_dir) if effective_output_dir else None
         task_config_patch["translation"]["target_language"] = target_language
         if upload_id is not None:
@@ -930,6 +938,7 @@ class TaskRegistry:
             translation_profile=DEEPSEEK_PROFILE_ID,
             fallback_chain=[],
             workflow_mode=effective_mode,
+            content_profile=effective_content_profile,
             config_snapshot=copy.deepcopy(task_config_patch),
             upload_id=upload_id,
         )

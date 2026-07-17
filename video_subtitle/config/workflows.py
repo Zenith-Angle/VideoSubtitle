@@ -41,8 +41,14 @@ _ASR_CONSENSUS = {
         "scene_gap_seconds": 15.0,
         "evidence_time_tolerance_seconds": 2.0,
         "max_expansion_ratio": 1.8,
-        "schema_version": "asr-consensus-v2",
-        "prompt_version": "asr-consensus-prompt-v7",
+        "request_scope": "full",
+        "full_max_tokens": 8192,
+        "full_timeout_seconds": 900.0,
+        "full_max_input_chars": 240000,
+        "full_thinking": "enabled",
+        "full_reasoning_effort": "max",
+        "schema_version": "asr-consensus-v3-delta",
+        "prompt_version": "asr-consensus-prompt-v8-full-context",
     },
 }
 
@@ -88,7 +94,16 @@ def workflow_config_patch(mode: object) -> dict[str, Any]:
         "workflow": {"mode": resolved},
         "asr_consensus": copy.deepcopy(_ASR_CONSENSUS[resolved]),
         "translation": copy.deepcopy(_WORKFLOW_TRANSLATION[resolved]),
-        "llm": {"fallback_chain": [DEEPSEEK_PROFILE_ID]},
+        "llm": {
+            "fallback_chain": [DEEPSEEK_PROFILE_ID],
+            "timeout": 300,
+            "profiles": {
+                DEEPSEEK_PROFILE_ID: {
+                    "thinking": "enabled",
+                    "reasoning_effort": "max",
+                }
+            },
+        },
     }
 
 

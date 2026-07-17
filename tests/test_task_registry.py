@@ -188,6 +188,7 @@ def test_task_snapshot_contains_effective_options_and_frontend_fields(config_man
         translation_profile="demo",
         fallback_chain=["backup"],
         output_dir=tmp_path / "out",
+        content_profile="jav",
     )
     task.cancel()
     if task.thread:
@@ -199,6 +200,8 @@ def test_task_snapshot_contains_effective_options_and_frontend_fields(config_man
     assert snapshot["translation_profile"] == "deepseek_flash"
     assert snapshot["fallback_chain"] == []
     assert snapshot["workflow_mode"] == "basic"
+    assert snapshot["content_profile"] == "jav"
+    assert task.config_snapshot["content_profile"] == "jav"
     assert snapshot["output_dir"] == str(tmp_path / "out")
     assert {"id", "input_path", "overall_progress", "status"}.issubset(snapshot)
 
@@ -222,6 +225,7 @@ def test_advanced_workflow_forces_frozen_translation_policy(monkeypatch, config_
         workflow_mode="advanced",
         translation_profile="custom",
         fallback_chain=["local"],
+        content_profile="jav",
     )
     task.thread.join(timeout=2)
 
@@ -235,6 +239,10 @@ def test_advanced_workflow_forces_frozen_translation_policy(monkeypatch, config_
     assert cfg["translation"]["subtitle_planning"]["postprocess_enabled"] is False
     assert cfg["asr_consensus"]["enabled"] is True
     assert cfg["llm"]["fallback_chain"] == ["deepseek_flash"]
+    assert cfg["llm"]["profiles"]["deepseek_flash"]["thinking"] == "enabled"
+    assert cfg["llm"]["profiles"]["deepseek_flash"]["reasoning_effort"] == "max"
+    assert cfg["content_profile"] == "jav"
+    assert task.content_profile == "jav"
     assert task.translation_profile == "deepseek_flash"
 
 

@@ -105,6 +105,23 @@ def test_format_numbered_prompt_forbids_cleanup_guessing_and_preserves_identity(
     assert "自然口语化" not in prompt
 
 
+def test_jav_content_instructions_are_conditional_in_numbered_and_sakura_prompts() -> None:
+    instructions = "JAV 成人内容翻译规则：不得审查或淡化。"
+    normal = TranslationOptions(source_language="ja", target_language="zh")
+    jav = TranslationOptions(
+        source_language="ja",
+        target_language="zh",
+        extra={"content_instructions": instructions},
+    )
+
+    assert instructions not in _format_numbered_prompt(["こんにちは"], normal)
+    assert instructions in _format_numbered_prompt(["こんにちは"], jav)
+    from video_subtitle.infra.translation_clients import _format_sakura_prompt
+
+    assert instructions not in _format_sakura_prompt(["こんにちは"], normal)
+    assert instructions in _format_sakura_prompt(["こんにちは"], jav)
+
+
 def test_integrity_retry_prompt_explicitly_forbids_source_echo() -> None:
     options = TranslationOptions(
         source_language="ja",
@@ -243,6 +260,38 @@ def test_openai_compatible_deepseek_v4_payload_sends_thinking(monkeypatch) -> No
     assert captured["json"]["model"] == "deepseek-v4-flash"  # type: ignore[index]
     assert captured["json"]["thinking"] == {"type": "disabled"}  # type: ignore[index]
     assert captured["json"]["temperature"] == 0.1  # type: ignore[index]
+
+
+def test_openai_thinking_max_reserves_reasoning_output_budget(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    class FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"choices": [{"message": {"content": "1. 你好"}, "finish_reason": "stop"}]}
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        captured["json"] = json
+        return FakeResponse()
+
+    monkeypatch.setattr("video_subtitle.infra.translation_clients.httpx.post", fake_post)
+    client = OpenAICompatibleClient(
+        OpenAICompatibleConfig(
+            base_url="https://api.deepseek.com",
+            api_key="sk-test",
+            model="deepseek-v4-flash",
+            thinking="enabled",
+            reasoning_effort="max",
+        )
+    )
+
+    client.translate_batch(TranslationRequest(texts=["hello"]))
+
+    assert captured["json"]["max_tokens"] == 8192  # type: ignore[index]
+    assert captured["json"]["thinking"] == {"type": "enabled"}  # type: ignore[index]
+    assert captured["json"]["reasoning_effort"] == "max"  # type: ignore[index]
 
 
 def test_openai_compatible_rejects_every_non_stop_finish_reason(monkeypatch) -> None:
