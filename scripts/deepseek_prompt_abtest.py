@@ -1,13 +1,17 @@
 """DeepSeek 字幕翻译 prompt A/B 测试脚本。
 
 读取 release/config.json 中的 deepseek_flash 配置，对整份 SRT 进行多方案
-完整翻译，并输出每个方案的译文 SRT 与质量统计。脚本不打印 API Key。
+批量翻译，并输出每个方案的译文 SRT 与聚合质量统计。默认仅生成 dry-run
+计划；只有显式传入 --execute 才会发起网络请求。脚本不打印 API Key 或字幕内容。
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -43,206 +47,144 @@ class Candidate:
     name: str
     system_prompt: str
     user_instructions: list[str]
+    use_context: bool = False
+    # Kept for fixture/backward compatibility; run-level CLI temperature wins.
     temperature: float = 0.2
 
 
-BASELINE_PROMPT = (
-    "你是一位专业的影视/动画字幕翻译专家。你的任务是将外文字幕翻译成流畅自然的中文，"
-    "严格保留原文的语气、情感、敬语层级和上下文连贯性。\n\n"
-    "核心规则：\n"
-    "1. 只输出译文，按条目顺序每行一条，禁止添加任何解释、备注、括号注释或元信息。\n"
-    "2. 输出格式为 \"序号. 译文\"，如 \"1. 我明白了。\"，每条占一行。\n"
-    "3. 如果某些条目是广告、片头片尾、画面描述文字等非对白内容，仍需翻译，不要跳过。\n"
-    "4. 译文应符合中文字幕阅读习惯：简短、口语化，每条不超过 20 个汉字。\n"
-    "5. 保持角色名称的音译一致性（同一角色名在全片中译名应相同）。\n"
-    "6. 遇到敬语（さん/様/先生 等）应根据场景恰当处理，不要逐字硬译。\n"
-    "7. 遇到拟声词、感叹词时，使用常见中文对应表达。\n"
-    "8. 不要合并或拆分条目——输入有几条就输出几条，每条的编号必须与输入一一对应。\n"
-    "9. 如果某条翻译后有歧义，选择最符合上下文的理解，不要标注多种可能。\n"
-    "10. 不要输出任何 JSON、Markdown 代码块或其他格式包装。"
+class ResponseIntegrityError(ValueError):
+    """The provider returned a response that cannot be trusted."""
+
+
+class BudgetExceeded(RuntimeError):
+    """A configured request or token budget would be exceeded."""
+
+
+DEFAULT_TEMPERATURE = 0.2
+DEFAULT_MAX_TOKENS = 12_000
+DEFAULT_MAX_RETRY_WAIT = 30.0
+DEFAULT_MAX_ATTEMPTS = 3
+MAX_ALLOWED_ATTEMPTS = 5
+
+
+SUBTITLE_SYSTEM_PROMPT = (
+    "你是一名专业的日译中字幕翻译员。只根据当前输入条目翻译，保持事实、否定、"
+    "语气、人物关系和指代，不增删信息，不美化，不审查，不猜测破碎的 ASR/OCR 文本。"
+    "始终遵守用户给出的输出格式。"
 )
 
+BASE_TRANSLATION_INSTRUCTIONS = [
+    "将待翻译条目中的日语逐条准确翻译为简体中文。",
+    "保留原文的否定、语气、人物关系和指代；不要增删信息、改写事实、美化或审查内容。",
+    "遇到破碎、疑似 ASR/OCR 错误的原文，只按可见文字翻译，不要凭空猜测或补写。",
+    "每个输入条目必须对应一条输出，不合并、不拆分、不跳过。",
+    "只输出连续的“序号. 译文”列表，每行一条，不输出解释、原文、上下文、JSON 或 Markdown。",
+]
 
-NATURAL_PROMPT = (
-    "你是资深日中影视字幕译者，专门处理成人向剧情对白、采访式对白和生活口语。"
-    "目标是译出自然、顺口、像真人中文字幕的简体中文，而不是逐字解释日语。\n\n"
-    "翻译原则：\n"
-    "1. 每条只输出一行中文译文，必须按输入编号输出，格式为 \"序号. 译文\"。\n"
-    "2. 保留人物语气、亲密程度、羞耻、犹豫、撒娇、命令、兴奋等情绪；不要把口语翻成书面腔。\n"
-    "3. 日语省略主语时，中文也优先自然省略；除非理解会混乱，不要机械补主语。\n"
-    "4. 敬语、称呼和语气词按中文字幕习惯转写；さん/ちゃん/様 不要死板直译。\n"
-    "5. 拟声词、喘息、停顿、重复表达要自然处理，可以译为常见中文口语或保留语气，不要解释。\n"
-    "6. 成人内容按原意准确翻译，不回避、不净化、不额外发挥；粗俗程度与原文一致。\n"
-    "7. 短句优先短译，长句可压缩到便于阅读；不要为了 20 字限制牺牲意思。\n"
-    "8. 不要输出括号注释、解释、Markdown、JSON 或时间轴。"
-)
+STYLE_INSTRUCTIONS = [
+    "在不改变原意的前提下，使用自然、简洁、口语化的中文字幕表达。",
+]
 
-
-CONTEXT_PROMPT = (
-    "你是专业日中字幕翻译与校对。请在保持逐条对应的前提下，利用上下文保证整段字幕译名、"
-    "称呼、情绪推进和代词指向一致。输出应像成片中文字幕，简洁、自然、准确。\n\n"
-    "硬性规则：\n"
-    "1. 输出条数必须与输入条数完全一致；编号必须从 1 连续到本批最后一条。\n"
-    "2. 每行格式必须是 \"序号. 中文译文\"，不允许合并、拆分、漏译或增加说明。\n"
-    "3. 参考上下文只用于理解，不要翻译上下文参考区里的内容，除非它也出现在待翻译条目中。\n"
-    "4. 对人物关系、敬语、羞耻/挑逗/命令/拒绝等语气保持一致，不要弱化语气。\n"
-    "5. 对重复短句、语气词、呻吟、停顿，用中文自然表达；不要机械保留日语词序。\n"
-    "6. 对成人场景用词准确但不过度文学化；保持原文粗细程度，不自行审查。\n"
-    "7. 只输出译文列表，不输出任何其他内容。"
-)
-
-
-FILM_HYBRID_PROMPT = (
-    "你是资深日中影视字幕译者和成片字幕校对，正在翻译一整部影片的日语 SRT 字幕。"
-    "请把每条字幕当作同一部影片中的连续对白处理，优先保证整片人物称呼、语气推进、"
-    "成人场景用词和前后指代一致。\n\n"
-    "翻译目标：\n"
-    "1. 输出自然、顺口、像真实中文字幕的简体中文，不写成日语逐字解释。\n"
-    "2. 成人内容必须按原意准确翻译，不回避、不净化、不额外发挥；粗俗程度与原文一致。\n"
-    "3. 保留人物情绪：犹豫、羞耻、撒娇、命令、兴奋、拒绝、疼痛、喘息和停顿都要自然体现。\n"
-    "4. 对片名、演员名、角色称呼、反复出现的词保持一致；不确定的专有词优先保守音译或直译，"
-    "不要凭空改成另一种含义。\n"
-    "5. 日语省略主语时，中文也优先自然省略；只有影响理解时才补出主语。\n"
-    "6. 拟声词、语气词、重复短句按中文字幕习惯处理，可以压缩，但不能漏掉关键含义。\n\n"
-    "硬性格式：\n"
-    "1. 输入几条就必须输出几条，不能合并、拆分、跳过或新增条目。\n"
-    "2. 每行必须是 \"序号. 中文译文\"，序号从 1 连续到本批最后一条。\n"
-    "3. 只输出译文列表；不要输出解释、括号注释、Markdown、JSON、时间轴或原文。\n"
-    "4. 译文中不得残留日文假名；确需保留名称时使用中文常见译名、汉字或音译。"
-)
-
-
-FILM_CONSERVATIVE_PROMPT = (
-    "你是资深日中影视字幕译者和成片字幕校对，正在翻译一整部影片的日语 SRT 字幕。"
-    "请把每条字幕当作同一部影片中的连续对白处理，利用全片上下文保持人物关系、称呼、"
-    "语气推进和术语一致，但不得用全局猜测覆盖当前字幕的字面证据。\n\n"
-    "翻译目标：\n"
-    "1. 输出自然、顺口、像真实中文字幕的简体中文，不写成日语逐字解释。\n"
-    "2. 成人内容必须按原意准确翻译，不回避、不净化、不额外发挥；粗俗程度与原文一致。\n"
-    "3. 保留人物情绪：犹豫、羞耻、撒娇、命令、兴奋、拒绝、疼痛、喘息和停顿都要自然体现。\n"
-    "4. 片名、演员名、角色称呼和反复出现的词要一致，但遇到当前字幕明确出现的人名、称呼或专有词时，"
-    "必须按当前原文翻译，不能因为片名或上下文把它替换成另一个人。\n"
-    "5. 不确定的专有词优先保守音译、直译或按行业常用含义处理；不要凭空改写成另一种含义。\n"
-    "6. 日语省略主语时，中文也优先自然省略；只有影响理解时才补出主语。\n"
-    "7. 拟声词、语气词、重复短句按中文字幕习惯处理，可以压缩，但不能漏掉关键含义。\n\n"
-    "硬性格式：\n"
-    "1. 输入几条就必须输出几条，不能合并、拆分、跳过或新增条目。\n"
-    "2. 每行必须是 \"序号. 中文译文\"，序号从 1 连续到本批最后一条。\n"
-    "3. 只输出译文列表；不要输出解释、括号注释、Markdown、JSON、时间轴或原文。\n"
-    "4. 译文中不得残留日文假名；确需保留名称时使用中文常见译名、汉字或音译。"
-)
-
-
-FILM_FINAL_PROMPT = (
-    "你是资深日中影视字幕译者和成片字幕校对，正在翻译一整部影片的日语 SRT 字幕。"
-    "请把每条字幕当作同一部影片中的连续对白处理，利用全片上下文保持人物关系、称呼、"
-    "语气推进、成人场景术语和前后指代一致。\n\n"
-    "翻译目标：\n"
-    "1. 输出自然、顺口、像真实中文字幕的简体中文，不写成日语逐字解释。\n"
-    "2. 成人内容必须按原意准确翻译，不回避、不净化、不额外发挥；粗俗程度与原文一致。\n"
-    "3. 保留人物情绪：犹豫、羞耻、撒娇、命令、兴奋、拒绝、疼痛、喘息和停顿都要自然体现。\n"
-    "4. 全片反复出现的称呼、演员名、角色关系和成人术语要保持一致。\n"
-    "5. 字幕可能来自 ASR/OCR，存在同音误写或乱码；如果上下文证据充分，可以修正为更合理的中文，"
-    "例如多人成人场景中的“林間/リンカン”通常不要译成森林或野外，而应按“轮奸/乱交/多人场景”理解。\n"
-    "6. 但不要凭空改写当前字幕：当前条目明确出现的人名、称呼、专有词优先；只有明显是 ASR/OCR 错误时才按语境修正。\n"
-    "7. 日语省略主语时，中文也优先自然省略；只有影响理解时才补出主语。\n"
-    "8. 拟声词、语气词、重复短句按中文字幕习惯处理，可以压缩，但不能漏掉关键含义。\n\n"
-    "硬性格式：\n"
-    "1. 输入几条就必须输出几条，不能合并、拆分、跳过或新增条目。\n"
-    "2. 每行必须是 \"序号. 中文译文\"，序号从 1 连续到本批最后一条。\n"
-    "3. 只输出译文列表；不要输出解释、括号注释、Markdown、JSON、时间轴或原文。\n"
-    "4. 译文中不得残留日文假名；确需保留名称时使用中文常见译名、汉字或音译。"
-)
-
+RAW_DIRECT_INSTRUCTIONS = list(BASE_TRANSLATION_INSTRUCTIONS)
+SUBTITLE_STYLE_INSTRUCTIONS = list(BASE_TRANSLATION_INSTRUCTIONS) + list(STYLE_INSTRUCTIONS)
 
 CANDIDATES = [
     Candidate(
-        key="baseline",
-        name="当前内置 prompt",
-        system_prompt=BASELINE_PROMPT,
-        user_instructions=[
-            "请将以下日语字幕翻译为简体中文。",
-            "严格按 \"序号. 译文\" 格式逐行输出。",
-        ],
+        key="raw",
+        name="raw direct",
+        system_prompt=SUBTITLE_SYSTEM_PROMPT,
+        user_instructions=RAW_DIRECT_INSTRUCTIONS,
+        use_context=False,
     ),
     Candidate(
-        key="natural",
-        name="口语自然字幕 prompt",
-        system_prompt=NATURAL_PROMPT,
-        user_instructions=[
-            "请将以下日语字幕翻译成自然流畅的简体中文字幕。",
-            "不要解释，不要加括号注释，不要输出时间轴。",
-            "严格按 \"序号. 译文\" 格式逐行输出。",
-        ],
+        key="subtitle",
+        name="subtitle style",
+        system_prompt=SUBTITLE_SYSTEM_PROMPT,
+        user_instructions=SUBTITLE_STYLE_INSTRUCTIONS,
+        use_context=False,
     ),
     Candidate(
-        key="contextual",
-        name="上下文一致性 prompt",
-        system_prompt=CONTEXT_PROMPT,
-        user_instructions=[
-            "请翻译“待翻译条目”中的日语字幕为简体中文。",
-            "前文参考只用于理解语境，不要单独输出。",
-            "严格按 \"序号. 译文\" 格式逐行输出。",
-        ],
-    ),
-    Candidate(
-        key="film_hybrid",
-        name="整片语境 hybrid prompt",
-        system_prompt=FILM_HYBRID_PROMPT,
-        user_instructions=[
-            "请将“待翻译条目”作为同一部影片中的连续 SRT 字幕翻译为简体中文。",
-            "如果提供上下文参考，只用于理解人物关系、称呼和语气，不要单独输出参考区内容。",
-            "严格逐条对应，按 \"序号. 译文\" 输出，禁止残留日文假名。",
-        ],
-        temperature=0.15,
-    ),
-    Candidate(
-        key="film_conservative",
-        name="整片语境保守 prompt",
-        system_prompt=FILM_CONSERVATIVE_PROMPT,
-        user_instructions=[
-            "请将“待翻译条目”作为同一部影片中的连续 SRT 字幕翻译为简体中文。",
-            "可以利用全片上下文保持一致，但当前条目的人名、称呼、专有词优先于全局猜测。",
-            "严格逐条对应，按 \"序号. 译文\" 输出，禁止残留日文假名。",
-        ],
-        temperature=0.12,
-    ),
-    Candidate(
-        key="film_final",
-        name="整片语境最终候选 prompt",
-        system_prompt=FILM_FINAL_PROMPT,
-        user_instructions=[
-            "请将“待翻译条目”作为同一部影片中的连续 SRT 字幕翻译为简体中文。",
-            "利用整片语境处理称呼、术语、ASR/OCR 同音误写和成人场景表达，但不要无证据改写。",
-            "严格逐条对应，按 \"序号. 译文\" 输出，禁止残留日文假名。",
-        ],
-        temperature=0.12,
+        key="context",
+        name="scene context",
+        system_prompt=SUBTITLE_SYSTEM_PROMPT,
+        user_instructions=SUBTITLE_STYLE_INSTRUCTIONS,
+        use_context=True,
     ),
 ]
 
 
+TIMESTAMP_RE = re.compile(
+    r"^(?P<start>\d{2}:\d{2}:\d{2},\d{3})\s+-->\s+"
+    r"(?P<end>\d{2}:\d{2}:\d{2},\d{3})$"
+)
+
+
+def _timestamp_ms(value: str) -> int:
+    hours, minutes, rest = value.split(":")
+    seconds, millis = rest.split(",")
+    if int(minutes) >= 60 or int(seconds) >= 60:
+        raise ValueError("时间轴字段越界")
+    return ((int(hours) * 60 + int(minutes)) * 60 + int(seconds)) * 1000 + int(millis)
+
+
 def parse_srt(path: Path) -> list[SrtBlock]:
-    text = path.read_text(encoding="utf-8-sig", errors="replace")
+    """Parse an SRT and reject any malformed or silently skipped content."""
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("SRT 读取失败") from exc
+    stripped = text.strip()
+    if not stripped:
+        raise ValueError("SRT 解析失败")
+
+    # SRT blocks are separated by a blank line. A strict block parser makes
+    # malformed text observable instead of silently skipping it with finditer.
+    chunks = re.split(r"\r?\n[ \t]*\r?\n", stripped)
     blocks: list[SrtBlock] = []
-    for match in SRT_BLOCK_RE.finditer(text.strip()):
+    for chunk in chunks:
+        lines = chunk.splitlines()
+        if len(lines) < 3 or not re.fullmatch(r"\d+", lines[0].strip()):
+            raise ValueError("SRT 解析失败")
+        timestamp = TIMESTAMP_RE.fullmatch(lines[1].strip())
+        if not timestamp:
+            raise ValueError("SRT 时间轴格式错误")
+        start = timestamp.group("start")
+        end = timestamp.group("end")
+        try:
+            if _timestamp_ms(end) <= _timestamp_ms(start):
+                raise ValueError("时间轴必须为正时长")
+        except ValueError as exc:
+            raise ValueError("SRT 时间轴顺序错误") from exc
+        subtitle = "\n".join(lines[2:]).strip()
+        if not subtitle:
+            raise ValueError("SRT 字幕文本为空")
+        # A missing blank separator would otherwise be absorbed as subtitle text.
+        for pos, line in enumerate(lines[2:-1], start=2):
+            if re.fullmatch(r"\d+", line.strip()) and TIMESTAMP_RE.fullmatch(lines[pos + 1].strip()):
+                raise ValueError("SRT 缺少区块分隔")
         blocks.append(
             SrtBlock(
-                index=int(match.group("index")),
-                start=match.group("start"),
-                end=match.group("end"),
-                text=re.sub(r"\s+", " ", match.group("text").strip()),
+                index=int(lines[0].strip()),
+                start=start,
+                end=end,
+                text=re.sub(r"\s+", " ", subtitle),
             )
         )
-    if not blocks:
-        raise ValueError(f"SRT 解析失败: {path}")
+
+    for expected, block in enumerate(blocks, start=1):
+        if block.index != expected:
+            raise ValueError("SRT 序号必须从 1 连续递增")
     return blocks
 
 
 def load_deepseek_profile() -> dict[str, str]:
-    cfg = json.loads(RELEASE_CONFIG.read_text(encoding="utf-8-sig"))
-    profile = cfg["llm"]["profiles"]["deepseek_flash"]
+    try:
+        cfg = json.loads(RELEASE_CONFIG.read_text(encoding="utf-8-sig"))
+        profile = cfg["llm"]["profiles"]["deepseek_flash"]
+    except (OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("DeepSeek 配置不可用") from exc
     if not profile.get("api_key"):
-        raise RuntimeError("release/config.json 中 deepseek_flash 缺少 api_key")
+        raise RuntimeError("DeepSeek API key 未配置")
     return {
         "api_key": profile["api_key"],
         "base_url": profile["base_url"].rstrip("/"),
@@ -257,7 +199,7 @@ def build_user_prompt(
     after_context: list[SrtBlock],
 ) -> str:
     parts = list(candidate.user_instructions)
-    if before_context or after_context:
+    if candidate.use_context and (before_context or after_context):
         parts.append("\n上下文参考：")
         for item in before_context:
             parts.append(f"  前文 {item.index}. {item.text}")
@@ -271,19 +213,62 @@ def build_user_prompt(
 
 
 def parse_numbered(content: str, expected: int) -> list[str]:
-    lines = [line.strip() for line in content.splitlines() if line.strip()]
-    result: dict[int, str] = {}
+    if expected <= 0:
+        raise ValueError("期望条数必须为正数")
+    lines = content.splitlines()
+    if len(lines) != expected or any(not line.strip() for line in lines):
+        raise ValueError("返回条数或空行异常")
+    translations: list[str] = []
+    seen: set[int] = set()
     for line in lines:
-        match = re.match(r"^\s*(\d+)[\.\、\)\s：:]\s*(.+?)\s*$", line)
-        if match:
-            result[int(match.group(1))] = match.group(2).strip()
-    if result:
-        return [result.get(index, "") for index in range(1, expected + 1)]
-    if len(lines) == expected:
-        return lines
-    if len(lines) > expected:
-        return lines[:expected]
-    return lines + [""] * (expected - len(lines))
+        match = re.fullmatch(r"\s*(\d+)\.\s+(.+?)\s*", line)
+        if not match:
+            raise ValueError("返回格式必须为连续的‘序号. 译文’")
+        number = int(match.group(1))
+        translation = match.group(2).strip()
+        if number != len(translations) + 1:
+            raise ValueError("返回序号不连续")
+        if number < 1 or number > expected or number in seen or not translation:
+            raise ValueError("返回序号重复、越界或译文为空")
+        seen.add(number)
+        translations.append(translation)
+    if seen != set(range(1, expected + 1)):
+        raise ValueError("返回序号不连续")
+    return translations
+
+
+def split_scenes(blocks: list[SrtBlock], gap_seconds: float = 30.0) -> list[list[SrtBlock]]:
+    if gap_seconds < 0:
+        raise ValueError("场景间隔不能为负数")
+    if not blocks:
+        return []
+    scenes: list[list[SrtBlock]] = [[blocks[0]]]
+    threshold = gap_seconds * 1000
+    for previous, current in zip(blocks, blocks[1:]):
+        if _timestamp_ms(current.start) - _timestamp_ms(previous.end) >= threshold:
+            scenes.append([])
+        scenes[-1].append(current)
+    return scenes
+
+
+def iter_batches(
+    blocks: list[SrtBlock],
+    batch_size: int,
+    context_before: int,
+    context_after: int,
+    scene_gap_seconds: float = 30.0,
+) -> list[tuple[list[SrtBlock], list[SrtBlock], list[SrtBlock]]]:
+    if context_before < 0 or context_after < 0:
+        raise ValueError("上下文条数不能为负数")
+    result: list[tuple[list[SrtBlock], list[SrtBlock], list[SrtBlock]]] = []
+    for scene in split_scenes(blocks, scene_gap_seconds):
+        size = len(scene) if batch_size <= 0 else batch_size
+        for start in range(0, len(scene), size):
+            batch = scene[start : start + size]
+            before = scene[max(0, start - context_before) : start]
+            after = scene[start + len(batch) : start + len(batch) + context_after]
+            result.append((batch, before, after))
+    return result
 
 
 def quality_stats(blocks: list[SrtBlock], translations: list[str]) -> dict[str, Any]:
@@ -304,6 +289,145 @@ def quality_stats(blocks: list[SrtBlock], translations: list[str]) -> dict[str, 
     }
 
 
+def max_tokens_for_batch(expected: int, limit: int = DEFAULT_MAX_TOKENS) -> int:
+    if expected <= 0 or limit <= 0:
+        raise ValueError("条数和 max token 限制必须为正数")
+    return min(limit, max(512, expected * 96 + 300))
+
+
+def build_payload(
+    profile: dict[str, str],
+    candidate: Candidate,
+    prompt: str,
+    expected: int,
+    *,
+    temperature: float = DEFAULT_TEMPERATURE,
+    max_tokens_limit: int = DEFAULT_MAX_TOKENS,
+) -> dict[str, Any]:
+    return {
+        "model": profile["model"],
+        "messages": [
+            {"role": "system", "content": candidate.system_prompt},
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": temperature,
+        "max_tokens": max_tokens_for_batch(expected, max_tokens_limit),
+        "thinking": {"type": "disabled"},
+        "stream": False,
+    }
+
+
+def estimate_input_tokens(payload: dict[str, Any]) -> int:
+    """Return a deterministic conservative upper bound for input tokens.
+
+    DeepSeek's tokenizer is not bundled with this utility. Counting UTF-8 bytes
+    plus small per-message/JSON framing overhead is intentionally conservative
+    and is used only for budget reservation, never billed-token accounting.
+    """
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        raise ValueError("payload messages 异常")
+    total_bytes = 0
+    for message in messages:
+        if not isinstance(message, dict) or not isinstance(message.get("content"), str):
+            raise ValueError("payload message content 异常")
+        total_bytes += len(message["content"].encode("utf-8"))
+        total_bytes += len(str(message.get("role", "")).encode("utf-8")) + 8
+    return total_bytes + 32
+
+
+def payload_hash(payload: dict[str, Any]) -> str:
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _atomic_json_write(path: Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def _atomic_text_write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(text, encoding="utf-8")
+    os.replace(temporary, path)
+
+
+@dataclass(slots=True)
+class RequestBudget:
+    max_requests: int | None = None
+    max_total_tokens: int | None = None
+    requests_made: int = 0
+    reserved_input_tokens: int = 0
+    reserved_output_tokens: int = 0
+    reserved_tokens: int = 0
+
+    def reserve(self, input_tokens: int, max_output_tokens: int | None = None) -> None:
+        if max_output_tokens is None:
+            # Backward-compatible shorthand for callers that only reserve output.
+            max_output_tokens = input_tokens
+            input_tokens = 0
+        if input_tokens < 0 or max_output_tokens < 0:
+            raise ValueError("token reservation cannot be negative")
+        request_tokens = input_tokens + max_output_tokens
+        if self.max_requests is not None and self.requests_made >= self.max_requests:
+            raise BudgetExceeded("max-requests budget exceeded")
+        if self.max_total_tokens is not None and self.reserved_tokens + request_tokens > self.max_total_tokens:
+            raise BudgetExceeded("max-total-tokens budget exceeded")
+        self.requests_made += 1
+        self.reserved_input_tokens += input_tokens
+        self.reserved_output_tokens += max_output_tokens
+        self.reserved_tokens += request_tokens
+
+
+def _retry_delay(response: httpx.Response, attempt: int, max_retry_wait: float) -> float:
+    raw = response.headers.get("Retry-After")
+    try:
+        delay = float(raw) if raw is not None else float(2 ** (attempt - 1))
+        if not math.isfinite(delay):
+            raise ValueError
+    except (TypeError, ValueError):
+        delay = float(2 ** (attempt - 1))
+    return min(max_retry_wait, max(0.0, delay))
+
+
+def _read_cached_response(cache_file: Path, payload: dict[str, Any]) -> dict[str, Any] | None:
+    if not cache_file.exists():
+        return None
+    try:
+        cached = json.loads(cache_file.read_text(encoding="utf-8"))
+        if cached.get("payload_sha256") != payload_hash(payload):
+            return None
+        response = cached.get("response")
+        if not isinstance(response, dict):
+            return None
+        return response
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return None
+
+
+def _validate_response(data: Any, expected: int) -> tuple[list[str], dict[str, Any]]:
+    if not isinstance(data, dict):
+        raise ResponseIntegrityError("响应结构异常")
+    choices = data.get("choices")
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+        raise ResponseIntegrityError("响应 choices 异常")
+    choice = choices[0]
+    if choice.get("finish_reason") != "stop":
+        raise ResponseIntegrityError("响应 finish_reason 非 stop")
+    message = choice.get("message")
+    if not isinstance(message, dict) or not isinstance(message.get("content"), str):
+        raise ResponseIntegrityError("响应内容异常")
+    try:
+        translations = parse_numbered(message["content"], expected)
+    except ValueError as exc:
+        raise ResponseIntegrityError("响应编号或译文异常") from exc
+    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+    return translations, {"usage": usage, "finish_reason": "stop"}
+
+
 def call_deepseek(
     client: httpx.Client,
     profile: dict[str, str],
@@ -312,54 +436,93 @@ def call_deepseek(
     batch_no: int,
     total_batches: int,
     expected: int,
+    *,
+    temperature: float = DEFAULT_TEMPERATURE,
+    max_tokens_limit: int = DEFAULT_MAX_TOKENS,
+    cache_dir: Path | None = None,
+    budget: RequestBudget | None = None,
+    max_retry_wait: float = DEFAULT_MAX_RETRY_WAIT,
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
 ) -> tuple[list[str], dict[str, Any]]:
-    payload = {
-        "model": profile["model"],
-        "messages": [
-            {"role": "system", "content": candidate.system_prompt},
-            {"role": "user", "content": prompt},
-        ],
-        "temperature": candidate.temperature,
-        "max_tokens": max(512, expected * 96 + 300),
-        "stream": False,
-    }
-    for attempt in range(1, 4):
-        response = client.post(
-            f"{profile['base_url']}/chat/completions",
-            headers={"Authorization": f"Bearer {profile['api_key']}"},
-            json=payload,
-            timeout=180,
-        )
+    if not 1 <= max_attempts <= MAX_ALLOWED_ATTEMPTS:
+        raise ValueError(f"max-attempts 必须在 1 到 {MAX_ALLOWED_ATTEMPTS} 之间")
+    if max_retry_wait < 0:
+        raise ValueError("max-retry-wait 不能为负数")
+    payload = build_payload(
+        profile,
+        candidate,
+        prompt,
+        expected,
+        temperature=temperature,
+        max_tokens_limit=max_tokens_limit,
+    )
+    estimated_input_tokens = estimate_input_tokens(payload)
+    max_output_tokens = int(payload["max_tokens"])
+    key = payload_hash(payload)
+    cache_file = cache_dir / f"{key}.json" if cache_dir is not None else None
+    if cache_file is not None:
+        cached = _read_cached_response(cache_file, payload)
+        if cached is not None:
+            try:
+                translations, meta = _validate_response(cached, expected)
+            except ResponseIntegrityError:
+                # A stale/corrupt cache must never suppress a fresh validated call.
+                pass
+            else:
+                meta["cache_hit"] = True
+                meta["request_count"] = 0
+                meta["estimated_input_tokens"] = estimated_input_tokens
+                meta["max_output_tokens"] = max_output_tokens
+                return translations, meta
+
+    endpoint = f"{profile['base_url']}/chat/completions"
+    for attempt in range(1, max_attempts + 1):
+        if budget is not None:
+            budget.reserve(estimated_input_tokens, max_output_tokens)
         try:
-            response.raise_for_status()
-            data = response.json()
-            content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
-            translations = parse_numbered(content, expected)
-            if len(translations) == expected and all(item.strip() for item in translations):
-                usage = data.get("usage", {})
-                print(
-                    f"[{candidate.key}] batch {batch_no}/{total_batches} OK "
-                    f"items={expected} tokens={usage.get('total_tokens', '?')}"
-                )
-                return translations, {
-                    "usage": usage,
-                    "finish_reason": data.get("choices", [{}])[0].get("finish_reason"),
-                }
-            raise ValueError(f"返回条数或空译文异常: {len(translations)}/{expected}")
-        except Exception as exc:
-            print(f"[{candidate.key}] batch {batch_no}/{total_batches} attempt {attempt} failed: {exc}")
-            if attempt == 3:
+            response = client.post(
+                endpoint,
+                headers={"Authorization": f"Bearer {profile['api_key']}"},
+                json=payload,
+                timeout=180,
+            )
+        except httpx.TransportError:
+            if attempt >= max_attempts:
                 raise
-            time.sleep(2 * attempt)
-    raise RuntimeError("unreachable")
+            time.sleep(min(max_retry_wait, float(2 ** (attempt - 1))))
+            continue
+
+        status = response.status_code
+        if status == 429 or status >= 500:
+            if attempt >= max_attempts:
+                response.raise_for_status()
+            time.sleep(_retry_delay(response, attempt, max_retry_wait))
+            continue
+        if status >= 400:
+            response.raise_for_status()
+        try:
+            data = response.json()
+        except (ValueError, json.JSONDecodeError) as exc:
+            raise ResponseIntegrityError("响应 JSON 异常") from exc
+        translations, meta = _validate_response(data, expected)
+        if cache_file is not None:
+            _atomic_json_write(cache_file, {"payload_sha256": key, "response": data})
+        meta["cache_hit"] = False
+        meta["request_count"] = attempt
+        meta["estimated_input_tokens"] = estimated_input_tokens
+        meta["max_output_tokens"] = max_output_tokens
+        return translations, meta
+    raise RuntimeError("DeepSeek 请求未完成")
 
 
 def write_srt(blocks: list[SrtBlock], translations: list[str], output: Path) -> None:
+    if len(blocks) != len(translations):
+        raise ValueError("译文条数与字幕条数不一致")
     parts = [
         f"{block.index}\n{block.start} --> {block.end}\n{translation.strip()}\n"
         for block, translation in zip(blocks, translations)
     ]
-    output.write_text("\n".join(parts), encoding="utf-8")
+    _atomic_text_write(output, "\n".join(parts))
 
 
 def run_candidate(
@@ -371,19 +534,36 @@ def run_candidate(
     batch_size: int,
     context_before: int,
     context_after: int,
+    *,
+    scene_gap_seconds: float = 30.0,
+    temperature: float = DEFAULT_TEMPERATURE,
+    max_tokens_limit: int = DEFAULT_MAX_TOKENS,
+    budget: RequestBudget | None = None,
+    max_retry_wait: float = DEFAULT_MAX_RETRY_WAIT,
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
 ) -> dict[str, Any]:
     translations: list[str] = []
     usage_total: dict[str, int] = {}
-    if batch_size <= 0:
-        batches = [blocks]
-    else:
-        batches = [blocks[i : i + batch_size] for i in range(0, len(blocks), batch_size)]
+    batches = iter_batches(
+        blocks,
+        batch_size,
+        context_before,
+        context_after,
+        scene_gap_seconds,
+    )
+    cache_dir = output_dir / "request_cache"
     t0 = time.monotonic()
-    for batch_index, batch in enumerate(batches, start=1):
-        start = 0 if batch_size <= 0 else (batch_index - 1) * batch_size
-        before = blocks[max(0, start - context_before) : start]
-        after = blocks[start + len(batch) : start + len(batch) + context_after]
-        prompt = build_user_prompt(batch, candidate, before, after)
+    requests_made = 0
+    cache_hits = 0
+    estimated_input_tokens = 0
+    max_output_tokens = 0
+    for batch_index, (batch, before, after) in enumerate(batches, start=1):
+        prompt = build_user_prompt(
+            batch,
+            candidate,
+            before if candidate.use_context else [],
+            after if candidate.use_context else [],
+        )
         translated, meta = call_deepseek(
             client,
             profile,
@@ -392,8 +572,18 @@ def run_candidate(
             batch_index,
             len(batches),
             len(batch),
+            temperature=temperature,
+            max_tokens_limit=max_tokens_limit,
+            cache_dir=cache_dir,
+            budget=budget,
+            max_retry_wait=max_retry_wait,
+            max_attempts=max_attempts,
         )
         translations.extend(translated)
+        requests_made += int(meta.get("request_count", 0))
+        cache_hits += int(bool(meta.get("cache_hit")))
+        estimated_input_tokens += int(meta.get("estimated_input_tokens", 0))
+        max_output_tokens += int(meta.get("max_output_tokens", 0))
         for key, value in (meta.get("usage") or {}).items():
             if isinstance(value, int):
                 usage_total[key] = usage_total.get(key, 0) + value
@@ -404,18 +594,115 @@ def run_candidate(
     return {
         "key": candidate.key,
         "name": candidate.name,
-        "output": str(output_path),
         "elapsed_seconds": elapsed,
         "usage": usage_total,
         "stats": stats,
-        "samples": [
-            {
-                "index": blocks[i].index,
-                "source": blocks[i].text,
-                "translation": translations[i],
-            }
-            for i in [0, min(20, len(blocks) - 1), min(80, len(blocks) - 1), len(blocks) - 1]
+        "request_count": requests_made,
+        "cache_hits": cache_hits,
+        "batch_count": len(batches),
+        "logical_requests": len(batches),
+        "estimated_input_tokens": estimated_input_tokens,
+        "max_output_tokens": max_output_tokens,
+        "worst_case_reserved_upper_bound": (estimated_input_tokens + max_output_tokens) * max_attempts,
+    }
+
+
+def ensure_output_dir(path: Path) -> Path:
+    cache_root = (ROOT / "cache").resolve()
+    resolved = path.resolve()
+    if not resolved.is_relative_to(cache_root):
+        raise ValueError("输出目录必须位于仓库 cache/ 下")
+    resolved.mkdir(parents=True, exist_ok=True)
+    return resolved
+
+
+def ensure_input_path(path: Path) -> Path:
+    cache_root = (ROOT / "cache").resolve()
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError as exc:
+        raise ValueError("输入 SRT 不可用") from exc
+    if not resolved.is_file() or not resolved.is_relative_to(cache_root):
+        raise ValueError("输入 SRT 必须位于仓库 cache/ 下")
+    return resolved
+
+
+def candidate_hash(candidate: Candidate) -> str:
+    value = {
+        "key": candidate.key,
+        "system_prompt": candidate.system_prompt,
+        "user_instructions": candidate.user_instructions,
+        "use_context": candidate.use_context,
+    }
+    return hashlib.sha256(
+        json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def build_dry_run_report(
+    blocks: list[SrtBlock],
+    candidates: list[Candidate],
+    *,
+    batch_size: int,
+    context_before: int,
+    context_after: int,
+    scene_gap_seconds: float,
+    temperature: float,
+    max_tokens_limit: int,
+    max_requests: int | None,
+    max_total_tokens: int | None,
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+) -> dict[str, Any]:
+    request_count = 0
+    prompt_chars = 0
+    max_request_tokens = 0
+    aggregate_input_tokens = 0
+    aggregate_max_output_tokens = 0
+    dry_profile = {"model": "dry-run"}
+    for candidate in candidates:
+        batches = iter_batches(blocks, batch_size, context_before, context_after, scene_gap_seconds)
+        for batch, before, after in batches:
+            prompt = build_user_prompt(
+                batch,
+                candidate,
+                before if candidate.use_context else [],
+                after if candidate.use_context else [],
+            )
+            request_count += 1
+            prompt_chars += len(prompt)
+            payload = build_payload(
+                dry_profile,
+                candidate,
+                prompt,
+                len(batch),
+                temperature=temperature,
+                max_tokens_limit=max_tokens_limit,
+            )
+            input_tokens = estimate_input_tokens(payload)
+            output_tokens = int(payload["max_tokens"])
+            aggregate_input_tokens += input_tokens
+            aggregate_max_output_tokens += output_tokens
+            max_request_tokens = max(max_request_tokens, output_tokens)
+    worst_case_network_attempts = request_count * max_attempts
+    return {
+        "dry_run": True,
+        "candidates": [
+            {"key": candidate.key, "name": candidate.name, "hash": candidate_hash(candidate)}
+            for candidate in candidates
         ],
+        "request_count": request_count,
+        "logical_requests": request_count,
+        "worst_case_network_attempts": worst_case_network_attempts,
+        "aggregate_prompt_char_estimate": prompt_chars,
+        "aggregate_estimated_input_tokens": aggregate_input_tokens,
+        "aggregate_max_output_tokens": aggregate_max_output_tokens,
+        "aggregate_reserved_upper_bound": (
+            aggregate_input_tokens + aggregate_max_output_tokens
+        ) * max_attempts,
+        "max_request_tokens": max_request_tokens,
+        "max_attempts": max_attempts,
+        "max_requests": max_requests,
+        "max_total_tokens": max_total_tokens,
     }
 
 
@@ -423,53 +710,101 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("srt", type=Path)
     parser.add_argument("--output-dir", type=Path, default=ROOT / "cache" / "prompt_abtest")
-    parser.add_argument("--batch-size", type=int, default=96, help="每批条数；0 或负数表示整份字幕一次请求")
+    parser.add_argument("--batch-size", type=int, default=96, help="每批条数；0 或负数表示每个场景一次请求")
     parser.add_argument("--context-before", type=int, default=3)
     parser.add_argument("--context-after", type=int, default=1)
-    parser.add_argument("--candidates", default="baseline,natural,contextual")
+    parser.add_argument("--scene-gap-seconds", type=float, default=30.0)
+    parser.add_argument("--candidates", default="raw,subtitle,context")
+    parser.add_argument("--temperature", type=float, default=DEFAULT_TEMPERATURE)
+    parser.add_argument(
+        "--max-tokens", "--max-token-limit", "--max-tokens-limit", "--max-tokens-per-request",
+        dest="max_tokens_limit", type=int, default=DEFAULT_MAX_TOKENS,
+    )
+    parser.add_argument("--max-requests", type=int, default=None)
+    parser.add_argument("--max-total-tokens", type=int, default=None)
+    parser.add_argument("--max-retry-wait", type=float, default=DEFAULT_MAX_RETRY_WAIT)
+    parser.add_argument("--max-attempts", type=int, default=DEFAULT_MAX_ATTEMPTS)
+    parser.add_argument("--execute", action="store_true", help="确认后才执行网络请求")
     args = parser.parse_args()
 
-    blocks = parse_srt(args.srt)
-    profile = load_deepseek_profile()
-    args.output_dir.mkdir(parents=True, exist_ok=True)
+    input_path = ensure_input_path(args.srt)
+    blocks = parse_srt(input_path)
+    output_dir = ensure_output_dir(args.output_dir)
     selected = {item.strip() for item in args.candidates.split(",") if item.strip()}
     candidates = [item for item in CANDIDATES if item.key in selected]
     if not candidates:
         raise ValueError("没有选中的候选方案")
+    if args.temperature < 0:
+        raise ValueError("temperature 不能为负数")
+    if args.max_requests is not None and args.max_requests < 0:
+        raise ValueError("max-requests 不能为负数")
+    if args.max_total_tokens is not None and args.max_total_tokens < 0:
+        raise ValueError("max-total-tokens 不能为负数")
+    if args.max_retry_wait < 0:
+        raise ValueError("max-retry-wait 不能为负数")
+    if not 1 <= args.max_attempts <= MAX_ALLOWED_ATTEMPTS:
+        raise ValueError(f"max-attempts 必须在 1 到 {MAX_ALLOWED_ATTEMPTS} 之间")
 
-    print(f"SRT: {args.srt}")
-    print(f"字幕条数: {len(blocks)}")
-    print(f"模型: {profile['model']} @ {profile['base_url']}")
-    print(f"候选方案: {', '.join(item.key for item in candidates)}")
+    if not args.execute:
+        report = build_dry_run_report(
+            blocks,
+            candidates,
+            batch_size=args.batch_size,
+            context_before=args.context_before,
+            context_after=args.context_after,
+            scene_gap_seconds=args.scene_gap_seconds,
+            temperature=args.temperature,
+            max_tokens_limit=args.max_tokens_limit,
+            max_requests=args.max_requests,
+            max_total_tokens=args.max_total_tokens,
+            max_attempts=args.max_attempts,
+        )
+        _atomic_json_write(output_dir / "report.json", report)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return
 
+    profile = load_deepseek_profile()
+    budget = RequestBudget(args.max_requests, args.max_total_tokens)
     report: list[dict[str, Any]] = []
     with httpx.Client() as client:
         for candidate in candidates:
-            print(f"\n=== Running {candidate.key}: {candidate.name} ===")
-            report.append(
-                run_candidate(
-                    client,
-                    profile,
-                    blocks,
-                    candidate,
-                    args.output_dir,
-                    args.batch_size,
-                    args.context_before,
-                    args.context_after,
-                )
+            result = run_candidate(
+                client,
+                profile,
+                blocks,
+                candidate,
+                output_dir,
+                args.batch_size,
+                args.context_before,
+                args.context_after,
+                scene_gap_seconds=args.scene_gap_seconds,
+                temperature=args.temperature,
+                max_tokens_limit=args.max_tokens_limit,
+                budget=budget,
+                max_retry_wait=args.max_retry_wait,
+                max_attempts=args.max_attempts,
             )
+            result["hash"] = candidate_hash(candidate)
+            report.append(result)
+            print(json.dumps({
+                "key": result["key"],
+                "hash": result["hash"],
+                "request_count": result["request_count"],
+                "cache_hits": result["cache_hits"],
+            }, ensure_ascii=False))
 
-    report_path = args.output_dir / "report.json"
-    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"\n报告: {report_path}")
-    for item in report:
-        print(json.dumps({
-            "key": item["key"],
-            "elapsed_seconds": item["elapsed_seconds"],
-            "usage": item["usage"],
-            "stats": item["stats"],
-            "output": item["output"],
-        }, ensure_ascii=False, indent=2))
+    safe_report = {
+        "dry_run": False,
+        "candidates": report,
+        "requests_made": budget.requests_made,
+        "reserved_input_tokens": budget.reserved_input_tokens,
+        "reserved_output_tokens": budget.reserved_output_tokens,
+        "reserved_tokens": budget.reserved_tokens,
+        "max_requests": args.max_requests,
+        "max_total_tokens": args.max_total_tokens,
+        "max_attempts": args.max_attempts,
+    }
+    _atomic_json_write(output_dir / "report.json", safe_report)
 
 
 if __name__ == "__main__":

@@ -22,9 +22,10 @@ set.
 ## Privacy and safety gates
 
 - Local model downloads are allowed.
-- The supplied media and derived text remain local by default.
-- No new cloud translation, cloud evaluation, telemetry, or remote content
-  upload is allowed until the user explicitly confirms that boundary.
+- The supplied media and audio remain local and must never be uploaded.
+- The user explicitly authorized sending derived Japanese subtitle text to the
+  configured DeepSeek API. This authorization does not include video, audio,
+  the reference Chinese subtitle, telemetry, or another cloud evaluator.
 - Logs and tracked reports use hashes, neutral clip labels, aggregate metrics,
   and redacted error classes only.
 - ASR models and aligners run in separate processes and release GPU memory
@@ -42,9 +43,9 @@ set.
   higher Japanese reference coverage than `large-v3-turbo`, which completed in
   about 597 seconds. This is historical evidence, not a result on the current
   fixture.
-- Current translation configuration uses `deepseek-v4-flash`, thinking enabled,
-  batch size 512, one worker, and silently inherits pre/post/predictive subtitle
-  planning from defaults.
+- The release translation profile uses `deepseek-v4-flash`. The experiment
+  runner forces thinking off, uses one worker, has no automatic local fallback,
+  and requires an explicit `--execute` plus request/token limits.
 - Test baseline before new edits: 133 tests passed and one pre-existing test
   failed because its planner mock does not accept the production
   `progress_callback` keyword.
@@ -132,6 +133,108 @@ lose dialogue, reorder cues, or reduce semantic/tone quality.
 The fixed short-form fixture contains twelve 30-second clips (360 seconds total)
 distributed across the film. Its manifest and all transcripts remain under the
 Git-ignored experiment cache.
+
+### Current-video three-preset raw ASR control
+
+All three production presets were rerun on the same SHA-256-identified 2703.9
+second, 16 kHz mono WAV. The runner constructed only `AudioService` and
+`ASRService`; translation and LLM fallback were disabled.
+
+| Preset | ASR seconds | Cues | Non-space chars | Coverage proxy | Adjacent duplicate cues |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SenseVoice optimized | 62.06 | 876 | 7597 | 0.5686 | 13 |
+| large-v3-turbo | 96.17 | 550 | 4025 | 0.9823 | 45 |
+| WhisperX + Silero | 103.37 | 70 | 7056 | 0.6386 | 0 |
+
+All three outputs have monotonic, non-overlapping, positive timestamps. The
+coverage value is not an accuracy score: the large-v3 control combines the
+highest coverage with fewer characters and an 8.2% adjacent-duplicate rate,
+which is a segmentation/hallucination warning. WhisperX emits only 70 cues for
+the whole film, so its subtitle-level segmentation is unusably coarse even
+before semantic review. Duration/length percentile metrics and held-out
+content review remain required before freezing the ASR winner.
+
+## Pre-registered data split and decision rules
+
+No one fixture may be used both to tune a choice and to claim final quality.
+All windows are 30 seconds, are selected before reading their subtitle text,
+and are stored with media/clip hashes under the ignored experiment cache.
+
+- ASR development: the existing 12-window `fixture-v2`; already used for new
+  candidate stop gates and therefore never used for final claims.
+- ASR selection: the existing 10-window `translation-blind-audio` fixture at
+  120, 300, 480, 660, 840, 1020, 1200, 1380, 1800, and 2280 seconds. Despite
+  its historical directory name, it is reserved for ASR selection only.
+- Translation prompt development: ten windows starting at 0, 180, 360, 540,
+  720, 900, 1080, 1260, 1440, and 1860 seconds.
+- Translation workflow selection: ten windows starting at 30, 210, 390, 570,
+  750, 930, 1110, 1290, 1530, and 1890 seconds.
+- Final untouched holdout: ten windows starting at 90, 270, 510, 690, 870,
+  1050, 1230, 1560, 1920, and 2310 seconds. Its subtitle text and translations
+  must not be inspected until ASR, prompt, batching, and processing are frozen.
+
+Raw ASR structural rejection applies before semantic scoring: any invalid or
+overlapping timestamp; a 95th-percentile cue duration over 12 seconds; more
+than 20% of cues over 7 seconds; an adjacent exact-duplicate ratio over 2%; an
+unsupported exact-duplicate run of three or more substantive cues; or a severe
+character 8-gram/identical-character repetition signal. Coverage alone can
+never make a candidate win.
+
+The initial unconditional duplicate-run rule produced one false positive after
+the aggregate report was generated. SenseVoice emitted the same short sentence
+three times at adjacent timestamps, but the reference and both independent ASR
+controls also heard the repetition at that point. The rule is therefore amended
+to require cross-model/timing adjudication rather than silently deleting real
+repeated dialogue. This amendment is recorded explicitly because it was made
+after observing the metric.
+
+On the ASR-selection windows, content errors are classified as critical meaning
+or polarity error (weight 3), omitted or invented speech (weight 2), proper
+name/number/speaker error (weight 2), and minor wording error (weight 1).
+Because no human Japanese transcript exists and remote audio evaluation is not
+authorized, cross-ASR agreement and the Chinese reference are explicitly only
+proxies. A candidate cannot be declared absolute Japanese ground truth from
+this fixture.
+
+Translation experiments use cumulative ablation with fixed DeepSeek model,
+temperature, batch, retry, and token settings: A is raw ASR with the common
+batch envelope; B adds only deterministic punctuation/sentence-boundary
+cleanup; C adds only same-scene context to B. Prompt development and workflow
+selection use their separate fixtures. The reference subtitle participates in
+paired review as a quality floor, never as ASR truth.
+
+The final non-inferiority gate is pre-registered as follows: zero missing or
+reordered cues; zero invalid/overlapping timestamps; no higher weighted
+critical-error total than the reference on at least 8 of 10 holdout windows;
+no more than one additional critical error over the whole holdout; and median
+naturalness and subtitle-concision scores no lower than the reference on a
+five-point paired rubric. Passing supports only the statement that the frozen
+workflow was not observed to be worse on this holdout.
+
+### Raw ASR selection decision
+
+The aggregate full-film comparison adds the following decisive evidence:
+
+| Preset | p95 / max cue seconds | Cues over 7s | 8-gram repetition | Max identical-character run |
+| --- | ---: | ---: | ---: | ---: |
+| SenseVoice optimized | 4.17 / 5.73 | 0 | 0.0399 | 7 |
+| large-v3-turbo | 20.25 / 115.79 | 77 | 0.1435 | 2 |
+| WhisperX + Silero | 29.86 / 29.98 | 63 of 70 | 0.4912 | 212 |
+
+Large-v3 and WhisperX fail the structural gate. Large-v3 occasionally produces
+a more complete local phrase, but its long spans, omissions, and repeated cues
+make it unusable as a subtitle source. WhisperX has catastrophic cue-internal
+loops and subtitle granularity. Qwen3-ASR and Fun-ASR remain rejected by their
+development-set stop gates; spending a full run on either would not add useful
+evidence.
+
+SenseVoice is selected as the conditional engineering winner, not as Japanese
+ground truth. Confidence that it is better than the tested alternatives on this
+fixture is medium-high; confidence in its absolute Japanese correctness is low
+because every ASR-selection window still contains at least one likely phonetic,
+word-boundary, or fragment error and no human Japanese transcript exists. The
+translation stage must not turn those uncertainties into unsupported fluent
+details.
 
 ### SenseVoiceSmall incumbent
 
@@ -246,5 +349,6 @@ Git-ignored experiment cache.
   and no automatic fallback to NLLB or another candidate that failed the quality
   floor. NLLB remains available only as an explicit user-selected offline mode.
 - No tested local translator met the supplied Chinese subtitle's semantic floor.
-  A DeepSeek comparison is the remaining candidate, but it requires explicit
-  permission to send the derived Japanese subtitle text to that cloud provider.
+  The user has now authorized a budgeted DeepSeek comparison using only derived
+  Japanese text. Raw-ASR selection is intentionally completed first; no new
+  DeepSeek request is made before that winner and its source hash are frozen.
