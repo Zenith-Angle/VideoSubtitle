@@ -390,3 +390,58 @@ No tested local translator met the supplied Chinese subtitle's semantic floor.
 The frozen DeepSeek raw-direct pipeline now proceeds to the untouched holdout;
 production defaults are changed only after the development and selection gates,
 and the final claim remains limited to this fixture.
+
+## Holdout 1 result and conservative recovery
+
+The first untouched holdout contained 97 cues across ten preregistered windows;
+the first window contained no cues in either the source or reference. DeepSeek
+completed the nine non-empty logical requests in 17.2 seconds using 2,836
+prompt and 881 completion tokens. The candidate preserved all 97 source cues
+and exact timestamps, with zero empty translations, invalid durations,
+overlaps, or kana residue.
+
+The two isolated full-window reviews disagreed on the subjective naturalness
+gate. The fidelity review scored the candidate/reference weighted error 13/31,
+8 of 10 windows non-inferior, and median naturalness 4/4. The readability
+review scored 9 of 10 windows semantically non-inferior and fewer critical
+errors, but median naturalness 3/4. Because the user requires quality no worse
+than the reference, the split decision is conservatively recorded as
+`HOLDOUT_1_FAIL`; it cannot be reused for tuning or a success claim. No
+full-film DeepSeek run was started.
+
+One recovery candidate is allowed: a single-request `faithful-natural` prompt
+that may smooth unambiguous oral fragments but must preserve uncertainty and
+must not invent speakers, actions, causes, times, relationships, or forms of
+address. Batch size, scene splitting, temperature, retry policy, context, and
+model remain frozen. It must pass development and then selection against raw
+direct under blinded A/B labels. It may not add requests or retries and may not
+be more than 10% slower. Failure at either set stops prompt exploration.
+
+Structure is a hard gate. On a second untouched holdout, each of two isolated
+reviewers must independently find at least 8 of 10 windows non-inferior, no
+more critical errors than the reference and no more than one critical error in
+absolute terms, and median naturalness and concision no lower than the
+reference. Both reviewers must pass; a split decision fails.
+
+## Holdout 2 sampling commitment
+
+Before running the recovery candidate, `prepare_unseen_holdout.py` fixed the
+second holdout using audio only. It enumerates a 30-second grid, excludes every
+interval in the five prior fixture manifests, ranks the remaining windows by
+SHA-256 of the fixed seed and interval, and accepts only windows with at least
+2.0 seconds of Silero VAD v6 speech. The VAD parameters are threshold 0.5,
+250 ms minimum speech, 500 ms minimum silence, and zero padding. The first ten
+valid ranked windows are final; the script fails rather than lowering the gate
+or allowing manual replacement.
+
+- Seed: `1a8624e50f3e6759ae53b25085f01dae00c67d61|holdout2-v1`
+- Candidate universe: 37 disjoint windows
+- Candidate-universe SHA-256:
+  `97217f8f2179db0a82de1d08a6e5df6fe5b81a9b3de03715cbadeb57ee1910c3`
+- Selected starts in ranked order: 1770, 2370, 1620, 2250, 1740, 810, 1950,
+  1470, 1410, and 990 seconds
+- Selection-manifest SHA-256:
+  `78ab4872f290904c7933b38aa127484e98e92935e6836e00bce0ef5d4000baeb`
+
+No Japanese ASR text or Chinese reference text from these windows was read to
+make this commitment.
