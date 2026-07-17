@@ -6,7 +6,8 @@ import json
 import re
 import threading
 import time
-from dataclasses import dataclass
+import unicodedata
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from video_subtitle.config.manager import ConfigManager
@@ -38,11 +39,15 @@ from video_subtitle.services.cache_service import (
 )
 
 
-TRANSLATION_STRATEGY_VERSION = "film-v3-faithful-scene24"
+TRANSLATION_STRATEGY_VERSION = "film-v4-integrity-context"
 
 
 class MixedTranslationProviderError(RuntimeError):
     """A task must not silently combine outputs from different providers."""
+
+
+class TranslationIntegrityError(ValueError):
+    """The provider returned a structurally valid but unusable translation."""
 
 
 @dataclass(slots=True)
@@ -92,15 +97,30 @@ class TranslationService:
         translations, checkpoint_provider, checkpoint_model = self.checkpoints.load_record(
             source_path, namespace=client_model
         )
-        if translations and checkpoint_provider and checkpoint_model:
-            self._adopt_provider_identity(checkpoint_provider, checkpoint_model)
-        elif translations:
+        checkpoint_has_identity = bool(checkpoint_provider and checkpoint_model)
+        if translations and not checkpoint_has_identity:
             # Legacy checkpoints cannot prove which concrete remote model produced them.
             translations = {}
         total = len(segments)
         valid_ids = {segment.index for segment in segments}
+        segments_by_id = {segment.index: segment for segment in segments}
         # checkpoint/cache 可能来自旧版本或不同 ASR 切分；进入本轮任务前必须只保留当前字幕 ID。
         translations = {key: value for key, value in translations.items() if key in valid_ids}
+        validated_checkpoint: dict[int, str] = {}
+        for segment_id, text in translations.items():
+            try:
+                self._validate_translation_integrity(
+                    [segments_by_id[segment_id]],
+                    {segment_id: text},
+                    source_lang=source_lang,
+                    target_language=target_language,
+                )
+            except (TypeError, ValueError):
+                continue
+            validated_checkpoint[segment_id] = text
+        translations = validated_checkpoint
+        if translations and checkpoint_has_identity:
+            self._adopt_provider_identity(str(checkpoint_provider), str(checkpoint_model))
 
         for segment in segments:
             if segment.index in translations:
@@ -114,6 +134,15 @@ class TranslationService:
             )
             cached = self.cache.get_entry(cache_key)
             if cached and cached["actual_provider"] and cached["actual_model"]:
+                try:
+                    self._validate_translation_integrity(
+                        [segment],
+                        {segment.index: cached["translation"]},
+                        source_lang=source_lang,
+                        target_language=target_language,
+                    )
+                except (TypeError, ValueError):
+                    continue
                 self._adopt_provider_identity(
                     cached["actual_provider"], cached["actual_model"]
                 )
@@ -280,11 +309,22 @@ class TranslationService:
         callbacks: TaskCallbacks,
         source_lang: str,
         target_language: str = "zh",
+        *,
+        integrity_retry: bool = False,
+        integrity_depth: int = 0,
     ) -> dict[int, str]:
         self._pause_gate(callbacks)
         if not batch:
             return {}
         try:
+            context_options = options
+            if integrity_retry:
+                context_options = replace(
+                    options,
+                    context_strategy="partial",
+                    context_before=max(4, options.context_before),
+                    context_after=max(4, options.context_after),
+                )
             raw = client.translate_batch(
                 TranslationRequest(
                     texts=[segment.text for segment in batch],
@@ -295,21 +335,59 @@ class TranslationService:
                         timeout_seconds=float(self.config.get().get("llm", {}).get("timeout", 60)),
                         batch_size=options.batch_size,
                         extra={
-                            "context": self._build_context(batch, all_segments, options),
+                            "context": self._build_context(batch, all_segments, context_options),
                             "target_ids": [segment.index for segment in batch],
                             "glossary": glossary or {},
                             "style": self.config.get().get("translation", {}).get("style", "natural_subtitle"),
-                            "max_context_chars": 6000 if options.context_strategy != "off" else 0,
+                            "max_context_chars": 6000 if context_options.context_strategy != "off" else 0,
+                            "integrity_retry": integrity_retry,
                         },
                     ),
                 ),
                 check_interrupt=lambda: self._raise_if_interrupted(callbacks),
             )
-            aligned = self._validate_and_align(batch, raw)
+            aligned = self._validate_and_align(
+                batch,
+                raw,
+                source_lang=source_lang,
+                target_language=target_language,
+            )
             self._record_actual_provider(raw)
             return aligned
         except MixedTranslationProviderError:
             raise
+        except TranslationIntegrityError:
+            max_integrity_depth = int(
+                self.config.get().get("translation", {}).get("integrity_max_split_depth", 5)
+            )
+            if len(batch) == 1 or integrity_depth >= max_integrity_depth:
+                raise
+            midpoint = len(batch) // 2
+            left = self._translate_batch_with_retry(
+                client,
+                batch[:midpoint],
+                all_segments,
+                glossary,
+                options,
+                callbacks,
+                source_lang,
+                target_language,
+                integrity_retry=True,
+                integrity_depth=integrity_depth + 1,
+            )
+            right = self._translate_batch_with_retry(
+                client,
+                batch[midpoint:],
+                all_segments,
+                glossary,
+                options,
+                callbacks,
+                source_lang,
+                target_language,
+                integrity_retry=True,
+                integrity_depth=integrity_depth + 1,
+            )
+            return {**left, **right}
         except Exception:
             if options.max_retries <= 0 or len(batch) == 1:
                 raise
@@ -325,10 +403,28 @@ class TranslationService:
             )
             midpoint = len(batch) // 2
             left = self._translate_batch_with_retry(
-                client, batch[:midpoint], all_segments, glossary, child_options, callbacks, source_lang, target_language
+                client,
+                batch[:midpoint],
+                all_segments,
+                glossary,
+                child_options,
+                callbacks,
+                source_lang,
+                target_language,
+                integrity_retry=integrity_retry,
+                integrity_depth=integrity_depth,
             )
             right = self._translate_batch_with_retry(
-                client, batch[midpoint:], all_segments, glossary, child_options, callbacks, source_lang, target_language
+                client,
+                batch[midpoint:],
+                all_segments,
+                glossary,
+                child_options,
+                callbacks,
+                source_lang,
+                target_language,
+                integrity_retry=integrity_retry,
+                integrity_depth=integrity_depth,
             )
             return {**left, **right}
 
@@ -372,6 +468,8 @@ class TranslationService:
         self,
         batch: list[SubtitleSegment],
         raw,
+        source_lang: str = "auto",
+        target_language: str = "zh",
     ) -> dict[int, str]:
         raw_items = getattr(raw, "translations", None)
         if raw_items is None or isinstance(raw_items, (str, bytes, bytearray)):
@@ -396,7 +494,125 @@ class TranslationService:
             if "-->" in text:
                 raise ValueError(f"字幕 {expected_id} 返回了 SRT 时间轴")
             result[expected_id] = text
+        self._validate_translation_integrity(
+            batch,
+            result,
+            source_lang=source_lang,
+            target_language=target_language,
+        )
         return result
+
+    @staticmethod
+    def _normalize_integrity_text(text: str) -> str:
+        """Normalize text for conservative source-echo comparison."""
+
+        normalized = unicodedata.normalize("NFKC", text).casefold()
+        return "".join(
+            char
+            for char in normalized
+            if not char.isspace() and not unicodedata.category(char).startswith("P")
+        )
+
+    @classmethod
+    def _is_source_echo(cls, source: str, translation: str) -> bool:
+        normalized_source = cls._normalize_integrity_text(source)
+        return bool(normalized_source) and normalized_source == cls._normalize_integrity_text(translation)
+
+    @staticmethod
+    def _is_japanese_to_chinese(source_lang: str, target_language: str) -> bool:
+        source = str(source_lang or "").strip().lower().replace("_", "-")
+        target = str(target_language or "").strip().lower().replace("_", "-")
+        return source in {"ja", "ja-jp", "jp", "jpn", "japanese"} and target.startswith("zh")
+
+    @staticmethod
+    def _has_severe_kana_residue(text: str) -> bool:
+        normalized = unicodedata.normalize("NFKC", text)
+        meaningful = [
+            char
+            for char in normalized
+            if not char.isspace() and not unicodedata.category(char).startswith("P")
+        ]
+        if not meaningful:
+            return False
+        kana_count = sum(
+            0x3040 <= ord(char) <= 0x30FF or 0xFF66 <= ord(char) <= 0xFF9F
+            for char in meaningful
+        )
+        # A short kana name can be a legitimate untranslated proper noun. Require
+        # several kana and a clear majority before treating it as residual source.
+        return kana_count >= 4 and kana_count / len(meaningful) >= 0.6
+
+    @classmethod
+    def _is_clear_single_source_echo(
+        cls,
+        source: str,
+        *,
+        source_lang: str,
+        target_language: str,
+    ) -> bool:
+        normalized = cls._normalize_integrity_text(source)
+        if len(normalized) < 6:
+            return False
+        if all(char.isdigit() or 0x3400 <= ord(char) <= 0x9FFF for char in normalized):
+            return False
+        if cls._is_japanese_to_chinese(source_lang, target_language):
+            kana_count = sum(
+                0x3040 <= ord(char) <= 0x30FF or 0xFF66 <= ord(char) <= 0xFF9F
+                for char in normalized
+            )
+            if normalized.endswith("さん") and len(normalized) <= 6:
+                return False
+            return len(normalized) >= 5 and kana_count >= 4
+        # A multi-word, non-CJK source line is unlikely to be a legitimate
+        # target-language proper noun. Keep shorter names and identifiers allowed.
+        return len(normalized) >= 12 and any(char.isalpha() for char in normalized)
+
+    def _validate_translation_integrity(
+        self,
+        batch: list[SubtitleSegment],
+        result: dict[int, str],
+        *,
+        source_lang: str,
+        target_language: str,
+    ) -> None:
+        echo_flags = [self._is_source_echo(segment.text, result[segment.index]) for segment in batch]
+        echo_count = sum(echo_flags)
+        clear_echo_flags = [
+            is_echo
+            and self._is_clear_single_source_echo(
+                segment.text,
+                source_lang=source_lang,
+                target_language=target_language,
+            )
+            for segment, is_echo in zip(batch, echo_flags)
+        ]
+        if any(clear_echo_flags):
+            raise TranslationIntegrityError(
+                "翻译完整性校验失败：单条结果仍为源文"
+                if len(batch) == 1
+                else "翻译完整性校验失败：检测到明确源文回显"
+            )
+        if echo_count >= 3 and echo_count * 2 >= len(batch):
+            raise TranslationIntegrityError(
+                "翻译完整性校验失败：批次中源文回显比例过高"
+            )
+        run_length = 0
+        for is_echo in echo_flags:
+            run_length = run_length + 1 if is_echo else 0
+            if run_length >= 3:
+                raise TranslationIntegrityError(
+                    "翻译完整性校验失败：检测到连续源文回显"
+                )
+
+        if str(target_language or "").strip().lower().replace("_", "-").startswith("zh"):
+            kana_flags = [
+                self._has_severe_kana_residue(result[segment.index])
+                for segment in batch
+            ]
+            if any(kana_flags):
+                raise TranslationIntegrityError(
+                    "翻译完整性校验失败：检测到日文假名残留"
+                )
 
     def _adopt_provider_identity(self, provider: str, model: str) -> None:
         provider = str(provider or "unknown")

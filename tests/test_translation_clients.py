@@ -8,7 +8,7 @@ from scripts.deepseek_prompt_abtest import (
     SUBTITLE_SYSTEM_PROMPT as FROZEN_RAW_SYSTEM_PROMPT,
 )
 from video_subtitle.infra.errors import ProviderError, ProviderUnavailableError, TranslationInterrupted
-from video_subtitle.infra.models import TranslationRequest, TranslationResponse
+from video_subtitle.infra.models import TranslationOptions, TranslationRequest, TranslationResponse
 from video_subtitle.infra.translation_clients import (
     FallbackTranslationClient,
     GoogleTranslateClient,
@@ -103,6 +103,21 @@ def test_format_numbered_prompt_forbids_cleanup_guessing_and_preserves_identity(
     assert "压缩明显重复" not in prompt
     assert "校对式文本整理" not in prompt
     assert "自然口语化" not in prompt
+
+
+def test_integrity_retry_prompt_explicitly_forbids_source_echo() -> None:
+    options = TranslationOptions(
+        source_language="ja",
+        target_language="zh",
+        extra={"style": "faithful", "integrity_retry": True},
+    )
+
+    prompt = _format_numbered_prompt(["こんにちは"], options)
+
+    assert "完整性重试" in prompt
+    assert "不要复制待翻译原文" in prompt
+    assert "结合紧邻的同场景上下文做最小必要消歧" in prompt
+    assert "不得引入上下文没有支持的新事实" in prompt
 
 
 def test_production_faithful_prompt_matches_frozen_raw_ablation() -> None:

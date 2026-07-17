@@ -536,6 +536,13 @@ def _format_numbered_prompt(texts: list[str], options: TranslationOptions) -> st
     parts.append("遇到破碎、疑似 ASR/OCR 错误的原文，只按可见文字翻译，不要凭空猜测或补写。")
     parts.append("每个输入条目必须对应一条输出，不合并、不拆分、不跳过。")
     parts.append("只输出连续的“序号. 译文”列表，每行一条，不输出解释、原文、上下文、JSON 或 Markdown。")
+    if options.extra.get("integrity_retry"):
+        parts.append(
+            "完整性重试：上一次结果回显了源文或残留了源语言。即使内容破碎、露骨或难以判断，也必须逐条翻译为目标语言；不要复制待翻译原文。"
+        )
+        parts.append(
+            "若待译条目本身破碎，可结合紧邻的同场景上下文做最小必要消歧；不得引入上下文没有支持的新事实。"
+        )
 
     # 风格提示
     style = str(options.extra.get("style", "natural_subtitle"))
