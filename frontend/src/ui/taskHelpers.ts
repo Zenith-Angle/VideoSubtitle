@@ -1,5 +1,5 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import type { AppConfig, ModelStatus, TaskRecord } from "../api/types";
+import type { AppConfig, ModelStatus, SubtitleTaskRequest, TaskRecord, WorkflowMode } from "../api/types";
 
 export type TaskMode = "video" | "audio" | "subtitle" | "batch";
 type ThemeMode = "light" | "dark";
@@ -8,6 +8,9 @@ export interface DraftTask {
   inputPath: string;
   outputDir: string;
   mode: TaskMode;
+  workflowMode?: WorkflowMode;
+  asrPreset?: string;
+  sourceLanguage?: string;
 }
 
 export const asrPresets = [
@@ -89,6 +92,52 @@ export function modelFallback(models: ModelStatus[]) {
 export function resolveAsrPreset(config: AppConfig) {
   const preset = config.asr.preset || config.asr.asr_preset || config.asr.model || "sensevoice-optimized";
   return asrPresets.find((item) => item.value === preset) ?? asrPresets[1];
+}
+
+export function normalizeWorkflowMode(value?: string): WorkflowMode {
+  return value === "advanced" ? "advanced" : "basic";
+}
+
+export function workflowModeLabel(value?: string): string {
+  return normalizeWorkflowMode(value) === "advanced" ? "进阶" : "基础";
+}
+
+export function resolveWorkflowMode(config: AppConfig, draft?: Pick<DraftTask, "workflowMode">): WorkflowMode {
+  const override = draft?.workflowMode === "advanced" || draft?.workflowMode === "basic" ? draft.workflowMode : undefined;
+  return normalizeWorkflowMode(override ?? config.workflow?.mode);
+}
+
+export interface ResolvedTaskSettings {
+  workflowMode: WorkflowMode;
+  asrPreset: (typeof asrPresets)[number];
+  sourceLanguage: string;
+}
+
+export function resolveTaskSettings(config: AppConfig, draft: DraftTask): ResolvedTaskSettings {
+  const configuredPreset = resolveAsrPreset(config);
+  const asrPreset = asrPresets.find((item) => item.value === (draft.asrPreset?.trim() || configuredPreset.value)) ?? configuredPreset;
+  return {
+    workflowMode: resolveWorkflowMode(config, draft),
+    asrPreset,
+    sourceLanguage: draft.sourceLanguage?.trim() || config.translation.source_language || config.asr.language || "auto",
+  };
+}
+
+export function buildTaskPayload(config: AppConfig, draft: DraftTask, desktop: boolean): SubtitleTaskRequest {
+  const settings = resolveTaskSettings(config, draft);
+  return {
+    input_path: desktop ? draft.inputPath.trim() : undefined,
+    output_dir: desktop ? draft.outputDir.trim() || undefined : undefined,
+    kind: draft.mode,
+    workflow_mode: settings.workflowMode,
+    source_language: settings.sourceLanguage,
+    target_language: config.translation.target_language,
+    asr_preset: settings.asrPreset.value,
+    asr_engine: settings.asrPreset.engine,
+    asr_model: settings.asrPreset.model,
+    translation_profile: config.translation.primary_profile,
+    fallback_chain: config.translation.fallback_chain,
+  };
 }
 
 export async function pickPath(directory: boolean): Promise<string | undefined> {

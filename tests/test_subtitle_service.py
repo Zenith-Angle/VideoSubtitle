@@ -129,3 +129,66 @@ def test_conservative_segments_preserve_short_cues_and_original_timing() -> None
         ("following", 0.32, 2.0),
     ]
     assert [item.index for item in result] == [1, 2]
+
+
+def test_basic_segments_prefers_previous_for_short_middle_cue() -> None:
+    segments = [
+        SubtitleSegment(1, 0.0, 1.0, "first", "ja"),
+        SubtitleSegment(2, 1.1, 1.3, "short", "ja"),
+        SubtitleSegment(3, 1.4, 2.4, "third", "ja"),
+    ]
+
+    result = SubtitleService().basic_segments(segments)
+
+    assert [(item.text, item.start, item.end) for item in result] == [
+        ("first short", 0.0, 1.3),
+        ("third", 1.4, 2.4),
+    ]
+    assert result[0].source_ids == (1, 2)
+
+
+def test_basic_segments_iterates_short_chain_and_splits_long_result() -> None:
+    segments = [
+        SubtitleSegment(1, 0.0, 0.2, "a", "ja"),
+        SubtitleSegment(2, 0.3, 0.5, "b", "ja"),
+        SubtitleSegment(3, 0.6, 8.6, "long text without punctuation", "ja"),
+    ]
+
+    result = SubtitleService().basic_segments(segments)
+
+    assert [item.index for item in result] == list(range(1, len(result) + 1))
+    assert all(0 < item.end - item.start <= 7 for item in result)
+    assert result[0].text.startswith("a b")
+    assert all(current.start >= previous.end for previous, current in zip(result, result[1:]))
+
+
+def test_basic_segments_keeps_isolated_short_cue_timing() -> None:
+    segments = [
+        SubtitleSegment(1, 0.0, 0.2, "short", "ja"),
+        SubtitleSegment(2, 1.0, 2.0, "far", "ja"),
+    ]
+
+    result = SubtitleService().basic_segments(segments)
+
+    assert [(item.start, item.end) for item in result] == [(0.0, 0.2), (1.0, 2.0)]
+
+
+def test_conservative_segments_never_leave_short_text_over_duration_limit() -> None:
+    result = SubtitleService().conservative_segments(
+        [SubtitleSegment(1, 0.0, 20.0, "Hi", "en")]
+    )
+
+    assert "".join(item.text for item in result) == "Hi"
+    assert all(0 < item.end - item.start <= 7.0 for item in result)
+
+
+def test_basic_segments_preserves_translations_when_merging() -> None:
+    result = SubtitleService().basic_segments(
+        [
+            SubtitleSegment(1, 0.0, 1.0, "first", "en", translation="甲"),
+            SubtitleSegment(2, 1.1, 1.3, "short", "en", translation="乙"),
+        ]
+    )
+
+    assert len(result) == 1
+    assert result[0].translation == "甲 乙"

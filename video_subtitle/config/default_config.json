@@ -1,5 +1,8 @@
 {
   "theme": "system",
+  "workflow": {
+    "mode": "basic"
+  },
   "llm": {
     "timeout": 180,
     "mode": "local",
@@ -41,7 +44,7 @@
   },
   "translation": {
     "enabled": true,
-    "style": "faithful",
+    "style": "natural_subtitle",
     "batch_size": 24,
     "max_batch_chars": 0,
     "context_before": 0,
@@ -53,7 +56,7 @@
     "batch_file_concurrency": 2,
     "context_strategy": "off",
     "auto_performance": true,
-    "segmentation_mode": "conservative",
+    "segmentation_mode": "basic",
     "primary_profile": "deepseek_flash",
     "subtitle_planning": {
       "enabled": false,

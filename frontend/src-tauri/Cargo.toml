@@ -1,6 +1,6 @@
 [package]
 name = "videosubtitle"
-version = "0.1.2"
+version = "0.1.3"
 description = "VideoSubtitle desktop workbench"
 authors = ["VideoSubtitle"]
 edition = "2021"

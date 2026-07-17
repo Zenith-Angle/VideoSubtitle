@@ -19,6 +19,7 @@ class CreateTaskRequest(BaseModel):
     asr_model: str | None = None
     translation_profile: str | None = None
     fallback_chain: list[str] = Field(default_factory=list)
+    workflow_mode: Literal["basic", "advanced"] | None = None
     glossary: dict[str, str] = Field(default_factory=dict)
     output_dir: str | None = None
 
@@ -64,6 +65,7 @@ class TaskResponse(BaseModel):
     artifacts: list[dict[str, Any]] = Field(default_factory=list)
     selected_asr_model: str | None = None
     selected_translation_model: str | None = None
+    workflow_mode: Literal["basic", "advanced"] | None = None
 
 
 class CreateBatchRequest(BaseModel):

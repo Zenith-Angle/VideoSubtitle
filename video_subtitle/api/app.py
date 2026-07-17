@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from video_subtitle import __version__
 from video_subtitle.api import deps
 from video_subtitle.api.routes import batch, config, health, logs, models, tasks
 from video_subtitle.api.security import DEFAULT_ALLOWED_ORIGINS, SessionSecurity, is_session_bootstrap_allowed, require_http_session, resolve_session_token
@@ -38,7 +39,7 @@ def create_app(
     allowed_origins: tuple[str, ...] = DEFAULT_ALLOWED_ORIGINS,
 ) -> FastAPI:
     deps.init_state(config_manager)
-    app = FastAPI(title="VideoSubtitle", version="0.1.2")
+    app = FastAPI(title="VideoSubtitle", version=__version__)
     app.state.upload_store = deps.get_state().uploads
     app.state.uploads = app.state.upload_store
     app.state.session_security = SessionSecurity(

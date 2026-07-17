@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from "r
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { AppConfig, SubtitleTaskRequest } from "../api/types";
-import { hasKnownFileExtension, inferTaskMode, pickPath, resolveAsrPreset, type DraftTask, type TaskMode } from "../ui/taskHelpers";
+import { asrPresets, buildTaskPayload, hasKnownFileExtension, inferTaskMode, languages, pickPath, resolveTaskSettings, resolveWorkflowMode, type DraftTask, type TaskMode } from "../ui/taskHelpers";
 
 const desktop = isTauri();
 const acceptedFiles = ".mp4,.mkv,.mov,.avi,.webm,.flv,.wmv,.mp3,.wav,.m4a,.m4s,.aac,.flac,.ogg,.opus,.wma,.aiff,.aif,.srt";
@@ -26,6 +26,7 @@ export function TaskCreator({
   const [dropHint, setDropHint] = useState("拖入视频、音频或 SRT 字幕");
   const [browserFiles, setBrowserFiles] = useState<File[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const resolvedSettings = resolveTaskSettings(config, draft);
 
   function applyInputPath(path: string, forceInfer = true) {
     const nextPath = path.trim();
@@ -116,19 +117,7 @@ export function TaskCreator({
 
     setBusy(true);
     try {
-      const asrPreset = resolveAsrPreset(config);
-      const payload: SubtitleTaskRequest = {
-        input_path: desktop ? draft.inputPath.trim() : undefined,
-        output_dir: desktop ? draft.outputDir.trim() || undefined : undefined,
-        kind: draft.mode,
-        source_language: config.translation.source_language,
-        target_language: config.translation.target_language,
-        asr_preset: asrPreset.value,
-        asr_engine: asrPreset.engine,
-        asr_model: asrPreset.model,
-        translation_profile: config.translation.primary_profile,
-        fallback_chain: config.translation.fallback_chain,
-      };
+      const payload: SubtitleTaskRequest = buildTaskPayload(config, draft, desktop);
       if (desktop) await onCreate(payload);
       else await onCreateUploads(browserFiles, payload);
     } finally {
@@ -141,6 +130,18 @@ export function TaskCreator({
       <div className="section-heading">
         <FilePlus2 size={18} />
         <h2>任务创建</h2>
+      </div>
+      <div className="segmented workflow-segmented" aria-label="工作流模式">
+        {(["basic", "advanced"] as const).map((workflowMode) => (
+          <button
+            key={workflowMode}
+            className={resolveWorkflowMode(config, draft) === workflowMode ? "active" : ""}
+            onClick={() => setDraft({ ...draft, workflowMode })}
+            type="button"
+          >
+            {workflowMode === "basic" ? "基础" : "进阶"}
+          </button>
+        ))}
       </div>
       <div
         className={`drop-zone ${dragActive ? "active" : ""}`}
@@ -193,6 +194,29 @@ export function TaskCreator({
         </div>
       </label>
       <input ref={fileInputRef} className="visually-hidden" type="file" accept={acceptedFiles} multiple={draft.mode === "batch"} onChange={handleBrowserPick} />
+      <div className="task-options">
+        <label className="field">
+          <span>ASR Preset</span>
+          <select
+            value={resolvedSettings.asrPreset.value}
+            disabled={draft.mode === "subtitle"}
+            onChange={(event) => setDraft({ ...draft, asrPreset: event.target.value })}
+            aria-label="任务 ASR Preset"
+          >
+            {asrPresets.map((preset) => <option key={preset.value} value={preset.value}>{preset.label}</option>)}
+          </select>
+        </label>
+        <label className="field">
+          <span>识别语言</span>
+          <select
+            value={resolvedSettings.sourceLanguage}
+            onChange={(event) => setDraft({ ...draft, sourceLanguage: event.target.value })}
+            aria-label="任务识别语言"
+          >
+            {languages.map((language) => <option key={language.value} value={language.value}>{language.label}</option>)}
+          </select>
+        </label>
+      </div>
       {desktop ? <label className="field">
         <span>输出目录</span>
         <div className="path-row">

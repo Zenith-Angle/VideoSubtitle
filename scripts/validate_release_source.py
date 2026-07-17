@@ -18,11 +18,27 @@ def _version_values() -> dict[str, str]:
     cargo_version = re.search(r'^version\s*=\s*"([^"]+)"', cargo, flags=re.MULTILINE)
     if not cargo_version:
         raise ValueError("Cargo package version is missing")
+    package_lock = json.loads((ROOT / "frontend" / "package-lock.json").read_text(encoding="utf-8"))
+    cargo_lock = (ROOT / "frontend" / "src-tauri" / "Cargo.lock").read_text(encoding="utf-8")
+    cargo_lock_version = re.search(
+        r'\[\[package\]\]\s+name = "videosubtitle"\s+version = "([^"]+)"',
+        cargo_lock,
+    )
+    python_init = (ROOT / "video_subtitle" / "__init__.py").read_text(encoding="utf-8")
+    python_version = re.search(r'^__version__\s*=\s*"([^"]+)"', python_init, flags=re.MULTILINE)
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    readme_version = re.search(r'当前公开版本：`([^`]+)`', readme)
+    if not cargo_lock_version or not python_version or not readme_version:
+        raise ValueError("Runtime or release-note version is missing")
     return {
         "pyproject": pyproject["project"]["version"],
         "package": package["version"],
+        "package_lock": package_lock["version"],
         "tauri": tauri["version"],
         "cargo": cargo_version.group(1),
+        "cargo_lock": cargo_lock_version.group(1),
+        "python": python_version.group(1),
+        "readme": readme_version.group(1),
     }
 
 

@@ -59,10 +59,11 @@ describe("App control states", () => {
     expect(screen.getByDisplayValue("http://127.0.0.1:18923")).toHaveProperty("readOnly", true);
   });
 
-  it("disables fallback movement when no movement is possible", () => {
+  it("does not expose deprecated fallback selection controls", () => {
     render(<App />);
 
-    expect(screen.getByRole("button", { name: "上移" })).toHaveProperty("disabled", true);
-    expect(screen.getByRole("button", { name: "下移" })).toHaveProperty("disabled", true);
+    expect(screen.queryByRole("button", { name: "上移" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "下移" })).toBeNull();
+    expect(screen.queryByText("翻译回退链")).toBeNull();
   });
 });

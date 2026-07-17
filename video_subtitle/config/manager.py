@@ -10,6 +10,7 @@ from typing import Any
 from video_subtitle.infra.model_assets import ASR_PRESET_ORDER, asr_config_for_preset, check_asr_preset_asset
 
 from .paths import AppPaths
+from .workflows import DEEPSEEK_PROFILE_ID, WORKFLOW_MODES, normalize_workflow_mode
 
 
 LEGACY_AUTOMATIC_TRANSLATION_CHAIN = ["deepseek_flash", "local_ct2_nllb"]
@@ -72,6 +73,70 @@ def _deep_merge(base: dict[str, Any], update: dict[str, Any]) -> dict[str, Any]:
     return merged
 
 
+def _is_deepseek_profile(profile: object) -> bool:
+    if not isinstance(profile, dict):
+        return False
+    provider = str(profile.get("provider") or profile.get("api") or "").lower()
+    base_url = str(profile.get("base_url") or "").lower()
+    model = str(profile.get("model_id") or profile.get("model") or "").lower()
+    return (
+        provider in {"openai-compatible", "openai_compatible", "openai-completions"}
+        and ("api.deepseek.com" in base_url or model.startswith("deepseek"))
+    )
+
+
+def _normalize_deepseek_profile(profile: object, fallback: dict[str, Any]) -> dict[str, Any]:
+    normalized = copy.deepcopy(profile) if isinstance(profile, dict) else {}
+    fallback_model = str(fallback.get("model_id") or "deepseek-v4-flash")
+    model = str(normalized.get("model_id") or normalized.get("model") or "").strip()
+    if not model.lower().startswith("deepseek"):
+        model = fallback_model
+    base_url = str(normalized.get("base_url") or "").strip()
+    if not base_url.lower().startswith(("http://", "https://")):
+        base_url = str(fallback.get("base_url") or "https://api.deepseek.com")
+    normalized.pop("model", None)
+    normalized.update(
+        {
+            "provider": "openai-completions",
+            "api": "openai-completions",
+            "model_id": model,
+            "base_url": base_url,
+        }
+    )
+    return normalized
+
+
+def _migrate_existing_config(config: dict[str, Any], default: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    migrated = copy.deepcopy(config)
+    changed = False
+    workflow = migrated.get("workflow")
+    raw_mode = workflow.get("mode") if isinstance(workflow, dict) else None
+    if raw_mode not in WORKFLOW_MODES:
+        migrated["workflow"] = {"mode": "advanced"}
+        changed = True
+
+    llm = migrated.setdefault("llm", {})
+    if not isinstance(llm, dict):
+        llm = {}
+        migrated["llm"] = llm
+        changed = True
+    profiles = llm.setdefault("profiles", {})
+    if not isinstance(profiles, dict):
+        profiles = {}
+        llm["profiles"] = profiles
+        changed = True
+    fallback = default.get("llm", {}).get("profiles", {}).get(DEEPSEEK_PROFILE_ID, {})
+    if DEEPSEEK_PROFILE_ID not in profiles:
+        legacy = next((profile for profile in profiles.values() if _is_deepseek_profile(profile)), None)
+        profiles[DEEPSEEK_PROFILE_ID] = copy.deepcopy(legacy if legacy is not None else fallback)
+        changed = True
+    canonical = _normalize_deepseek_profile(profiles[DEEPSEEK_PROFILE_ID], fallback)
+    if profiles[DEEPSEEK_PROFILE_ID] != canonical:
+        profiles[DEEPSEEK_PROFILE_ID] = canonical
+        changed = True
+    return migrated, changed
+
+
 class ConfigManager:
     def __init__(self, paths: AppPaths):
         self.paths = paths
@@ -87,9 +152,14 @@ class ConfigManager:
         default = self.default_config()
         if not self.paths.config_file.exists():
             return self._normalize_config(default, set(default.get("asr", {})))
-        user_config = _migrate_legacy_quality_fallback(
-            json.loads(self.paths.config_file.read_text(encoding="utf-8"))
-        )
+        raw_text = self.paths.config_file.read_text(encoding="utf-8")
+        parsed = json.loads(raw_text) if raw_text.strip() else {}
+        if not isinstance(parsed, dict):
+            raise ValueError("配置文件根节点必须是对象")
+        user_config, migrated = _migrate_existing_config(parsed, default)
+        user_config = _migrate_legacy_quality_fallback(user_config)
+        if migrated:
+            self._save_migrated_config(user_config)
         return self._normalize_config(
             _deep_merge(default, user_config),
             set(user_config.get("asr", {})) if isinstance(user_config.get("asr"), dict) else set(),
@@ -97,6 +167,23 @@ class ConfigManager:
 
     def _normalize_config(self, config: dict[str, Any], explicit_asr_keys: set[str] | None = None) -> dict[str, Any]:
         normalized = copy.deepcopy(config)
+        default = self.default_config()
+        llm = normalized.setdefault("llm", {})
+        if not isinstance(llm, dict):
+            llm = {}
+            normalized["llm"] = llm
+        profiles = llm.setdefault("profiles", {})
+        if not isinstance(profiles, dict):
+            profiles = {}
+            llm["profiles"] = profiles
+        fallback = default.get("llm", {}).get("profiles", {}).get(DEEPSEEK_PROFILE_ID, {})
+        if not isinstance(profiles.get(DEEPSEEK_PROFILE_ID), dict):
+            legacy = next((profile for profile in profiles.values() if _is_deepseek_profile(profile)), None)
+            profiles[DEEPSEEK_PROFILE_ID] = copy.deepcopy(legacy if legacy is not None else fallback)
+        profiles[DEEPSEEK_PROFILE_ID] = _normalize_deepseek_profile(
+            profiles[DEEPSEEK_PROFILE_ID],
+            fallback,
+        )
         asr = normalized.setdefault("asr", {})
         # 旧配置只有 engine/model；启动时统一映射到正式 preset，并继续写回兼容字段供旧前端或脚本读取。
         explicit_asr_keys = explicit_asr_keys or set()
@@ -110,7 +197,21 @@ class ConfigManager:
                 model=asr.get("model"),
             )
         )
+        workflow = normalized.setdefault("workflow", {})
+        workflow["mode"] = normalize_workflow_mode(workflow.get("mode"), default="basic")
         return normalized
+
+    def _save_migrated_config(self, config: dict[str, Any]) -> None:
+        try:
+            self.paths.ensure_parent_dirs()
+            tmp = self.paths.config_file.with_suffix(".json.migrate.tmp")
+            tmp.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(self.paths.config_file)
+        except OSError:
+            try:
+                tmp.unlink(missing_ok=True)
+            except (OSError, UnboundLocalError):
+                pass
 
     def reload(self) -> dict[str, Any]:
         with self._lock:
@@ -123,6 +224,9 @@ class ConfigManager:
 
     def update(self, patch: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
+            workflow = patch.get("workflow")
+            if isinstance(workflow, dict) and "mode" in workflow and workflow["mode"] not in WORKFLOW_MODES:
+                raise ValueError("workflow.mode 必须是 basic 或 advanced")
             patch = _migrate_legacy_quality_fallback(patch)
             self._config = self._normalize_config(
                 _deep_merge(self._config, patch),
@@ -184,11 +288,14 @@ class ConfigManager:
     def upsert_profile(self, name: str, profile: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             self._config.setdefault("llm", {}).setdefault("profiles", {})[name] = copy.deepcopy(profile)
+            self._config = self._normalize_config(self._config)
             self._save_unlocked()
             return copy.deepcopy(self._config)
 
     def delete_profile(self, name: str) -> bool:
         with self._lock:
+            if name == DEEPSEEK_PROFILE_ID:
+                return False
             profiles = self._config.setdefault("llm", {}).setdefault("profiles", {})
             existed = name in profiles
             profiles.pop(name, None)

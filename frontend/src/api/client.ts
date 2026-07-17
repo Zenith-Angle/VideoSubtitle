@@ -10,6 +10,7 @@ import type {
 
 const DEFAULT_BACKEND_URL = "http://127.0.0.1:18923";
 const SESSION_HEADER = "X-VideoSubtitle-Token";
+const DEFAULT_WORKFLOW_MODE = "basic" as const;
 let sessionToken = "";
 
 export class ApiError extends Error {
@@ -24,6 +25,9 @@ export class ApiError extends Error {
 
 export const defaultConfig: AppConfig = {
   backend_url: DEFAULT_BACKEND_URL,
+  workflow: {
+    mode: DEFAULT_WORKFLOW_MODE,
+  },
   paths: {
     model_dir: "models",
     output_dir: "",
@@ -263,16 +267,25 @@ export const api = {
   },
 };
 
-export function mergeConfig(remote?: Partial<AppConfig>): AppConfig {
+type AppConfigPatch = Omit<Partial<AppConfig>, "asr" | "paths" | "translation" | "workflow"> & {
+  paths?: Partial<AppConfig["paths"]>;
+  asr?: Partial<AppConfig["asr"]>;
+  translation?: Partial<AppConfig["translation"]>;
+  workflow?: Partial<AppConfig["workflow"]>;
+};
+
+export function mergeConfig(remote?: AppConfigPatch): AppConfig {
   if (!remote) {
     return defaultConfig;
   }
 
   const asrPreset = inferAsrPreset(remote.asr);
+  const workflowMode = remote.workflow?.mode === "advanced" ? "advanced" : "basic";
 
   return {
     ...defaultConfig,
     ...remote,
+    workflow: { ...defaultConfig.workflow, ...(remote.workflow ?? {}), mode: workflowMode },
     paths: { ...defaultConfig.paths, ...(remote.paths ?? {}) },
     asr: { ...defaultConfig.asr, ...(remote.asr ?? {}), preset: asrPreset, asr_preset: asrPreset },
     translation: { ...defaultConfig.translation, ...(remote.translation ?? {}) },
@@ -281,6 +294,9 @@ export function mergeConfig(remote?: Partial<AppConfig>): AppConfig {
 }
 
 export function normalizeTask(record: Partial<TaskRecord>): TaskRecord {
+  const workflowMode = record.workflow_mode ?? (
+    typeof record.processing_summary?.workflow_mode === "string" ? record.processing_summary.workflow_mode : undefined
+  );
   const progressObject =
     typeof record.progress === "object" && record.progress !== null
       ? (record.progress as {
@@ -307,6 +323,7 @@ export function normalizeTask(record: Partial<TaskRecord>): TaskRecord {
     input_path: record.input_path ?? (record as { file_path?: string }).file_path,
     status: record.status ?? "queued",
     ...record,
+    workflow_mode: workflowMode,
     progress: progressValue,
     overall_progress: progressValue,
     stage_progress: progressObject?.stage_progress ?? record.stage_progress ?? progressValue,

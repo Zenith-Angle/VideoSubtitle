@@ -323,6 +323,23 @@ h2 {
   border-color: var(--accent);
 }
 
+.workflow-setting {
+  display: grid;
+  gap: 7px;
+  margin-bottom: 14px;
+}
+
+.workflow-segmented {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: 0;
+}
+
+.task-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 10px;
+}
+
 .drop-zone {
   display: grid;
   grid-template-columns: 38px minmax(0, 1fr);
@@ -466,6 +483,11 @@ select:focus {
   margin-bottom: 11px;
 }
 
+.task-row-header > div:first-child {
+  min-width: 0;
+  flex: 1;
+}
+
 .task-row-header strong,
 .model-row strong {
   display: block;
@@ -510,6 +532,23 @@ select:focus {
 
 .status.paused {
   color: var(--warning);
+}
+
+.workflow-badge {
+  align-self: flex-start;
+  padding: 4px 7px;
+  border: 1px solid var(--control-border);
+  border-radius: 5px;
+  color: var(--text-muted);
+  background: var(--control-bg);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.workflow-badge.advanced {
+  color: var(--accent);
+  border-color: rgba(47, 111, 236, 0.34);
+  background: var(--accent-soft);
 }
 
 .progress-meta {
@@ -861,6 +900,10 @@ textarea:focus-visible {
 
   .segmented {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .task-options {
+    grid-template-columns: 1fr;
   }
 }
 

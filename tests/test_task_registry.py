@@ -196,10 +196,83 @@ def test_task_snapshot_contains_effective_options_and_frontend_fields(config_man
     snapshot = task.snapshot()
     assert snapshot["task_id"] == task.task_id
     assert snapshot["target_language"] == "en"
-    assert snapshot["translation_profile"] == "demo"
-    assert snapshot["fallback_chain"] == ["backup"]
+    assert snapshot["translation_profile"] == "deepseek_flash"
+    assert snapshot["fallback_chain"] == []
+    assert snapshot["workflow_mode"] == "basic"
     assert snapshot["output_dir"] == str(tmp_path / "out")
     assert {"id", "input_path", "overall_progress", "status"}.issubset(snapshot)
+
+
+def test_advanced_workflow_forces_frozen_translation_policy(monkeypatch, config_manager, tmp_path) -> None:
+    captured: dict[str, object] = {}
+    output = tmp_path / "movie.srt"
+
+    def fake_run_subtitle(self, subtitle_path, source_lang, glossary, callbacks):
+        captured["config"] = self._translation_config.get()
+        captured["mode"] = self.workflow_mode
+        return TaskResult(None, output, "ja", 1, 0.01)
+
+    monkeypatch.setattr("video_subtitle.services.task_service.TaskService.run_subtitle", fake_run_subtitle)
+    source = tmp_path / "movie_JP.srt"
+    source.write_text("", encoding="utf-8")
+
+    task = TaskRegistry(config_manager).create(
+        source,
+        InputType.SUBTITLE,
+        workflow_mode="advanced",
+        translation_profile="custom",
+        fallback_chain=["local"],
+    )
+    task.thread.join(timeout=2)
+
+    cfg = captured["config"]
+    assert captured["mode"] == "advanced"
+    assert cfg["translation"]["style"] == "faithful"
+    assert cfg["translation"]["batch_size"] == 24
+    assert cfg["translation"]["context_strategy"] == "off"
+    assert cfg["translation"]["subtitle_planning"]["enabled"] is False
+    assert cfg["llm"]["fallback_chain"] == ["deepseek_flash"]
+    assert task.translation_profile == "deepseek_flash"
+
+
+def test_workflow_keeps_explicit_asr_preset_and_japanese(monkeypatch, config_manager, tmp_path) -> None:
+    captured: dict[str, object] = {}
+    output = tmp_path / "movie.srt"
+
+    def fake_run_video(self, video_path, glossary, callbacks):
+        captured["asr"] = self.asr_config_override
+        captured["config"] = self._translation_config.get()
+        return TaskResult(None, output, "ja", 1, 0.01)
+
+    monkeypatch.setattr("video_subtitle.services.task_service.TaskService.run_video", fake_run_video)
+    source = tmp_path / "movie.mp4"
+    source.write_bytes(b"video")
+
+    task = TaskRegistry(config_manager).create(
+        source,
+        InputType.VIDEO,
+        workflow_mode="basic",
+        asr_preset="large-v3-turbo",
+        source_lang="ja",
+    )
+    task.thread.join(timeout=2)
+
+    assert captured["asr"]["preset"] == "large-v3-turbo"
+    assert captured["asr"]["language"] == "ja"
+    assert captured["config"]["translation"]["segmentation_mode"] == "basic"
+
+
+def test_task_workflow_snapshot_does_not_change_with_global_config(config_manager, tmp_path) -> None:
+    source = tmp_path / "movie_JP.srt"
+    source.write_text("", encoding="utf-8")
+    task = TaskRegistry(config_manager).create(source, InputType.SUBTITLE, workflow_mode="advanced")
+
+    config_manager.update({"workflow": {"mode": "basic"}})
+
+    assert task.config_snapshot["workflow"]["mode"] == "advanced"
+    task.cancel()
+    if task.thread:
+        task.thread.join(timeout=2)
 
 
 def test_run_subtitle_writes_cleaned_sidecar_before_translation(monkeypatch, config_manager, tmp_path) -> None:

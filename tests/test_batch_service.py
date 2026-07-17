@@ -122,3 +122,26 @@ def test_batch_cancel_does_not_create_later_children(tmp_path) -> None:
 
     wait_until(lambda: batch.status == TaskStatus.CANCELLED)
     assert len(tasks.created) == 1
+
+
+def test_batch_propagates_effective_workflow_to_children(tmp_path) -> None:
+    class CapturingRegistry(FakeTaskRegistry):
+        def __init__(self) -> None:
+            super().__init__()
+            self.config = SimpleNamespace(get=lambda: {"workflow": {"mode": "advanced"}})
+            self.kwargs: list[dict] = []
+
+        def create(self, path, input_type, **kwargs):
+            self.kwargs.append(kwargs)
+            task = super().create(path, input_type)
+            task.progress = SimpleNamespace(status=TaskStatus.FINISHED)
+            return task
+
+    (tmp_path / "a.srt").write_text("", encoding="utf-8")
+    tasks = CapturingRegistry()
+
+    batch = BatchRegistry(tasks).create(tmp_path)
+    wait_until(lambda: batch.status == TaskStatus.FINISHED)
+
+    assert batch.workflow_mode == "advanced"
+    assert tasks.kwargs[0]["workflow_mode"] == "advanced"

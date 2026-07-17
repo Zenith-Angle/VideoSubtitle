@@ -9,6 +9,7 @@ export type TaskStatus =
   | "cancelled";
 
 export type TaskKind = "video" | "audio" | "subtitle" | "batch";
+export type WorkflowMode = "basic" | "advanced";
 
 export interface HealthResponse {
   status: BackendStatus | string;
@@ -22,6 +23,7 @@ export interface SubtitleTaskRequest {
   upload_id?: string;
   output_dir?: string;
   kind: TaskKind;
+  workflow_mode: WorkflowMode;
   source_language: string;
   target_language: string;
   asr_preset: string;
@@ -50,6 +52,7 @@ export interface TaskRecord {
   name?: string;
   input_path?: string;
   status: TaskStatus | string;
+  workflow_mode?: WorkflowMode | string;
   stage?: string;
   progress?: number;
   overall_progress?: number;
@@ -119,6 +122,9 @@ export interface AsrSettings {
 
 export interface AppConfig {
   backend_url: string;
+  workflow: {
+    mode: WorkflowMode;
+  };
   paths: {
     model_dir: string;
     output_dir: string;

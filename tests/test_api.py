@@ -18,9 +18,11 @@ def test_health_config_and_models(app) -> None:
     health = client.get("/api/health").json()
     assert health["status"] == "online"
     assert health["legacy_status"] == "ok"
+    assert health["version"] == "0.1.3"
     cfg = client.get("/api/config").json()
     assert cfg["asr"]["preset"] == "sensevoice-optimized"
     assert cfg["asr"]["engine"] == "sensevoice"
+    assert cfg["workflow"]["mode"] == "basic"
     models = client.get("/api/models").json()
     assert any(item["key"] == "large-v3-turbo" for item in models)
     assert any(item["key"] == "sensevoice-optimized" for item in models)
@@ -228,6 +230,14 @@ def test_frontend_config_maps_asr_preset_to_compatible_fields() -> None:
     assert backend_cfg["asr"]["model"] == "sensevoice"
 
 
+def test_frontend_source_language_is_persisted_to_asr() -> None:
+    backend_cfg = from_frontend_config(
+        {"translation": {"source_language": "ja", "primary_profile": "deepseek_flash", "fallback_chain": []}}
+    )
+
+    assert backend_cfg["asr"]["language"] == "ja"
+
+
 def test_create_task_infers_subtitle_kind(app, tmp_path, monkeypatch) -> None:
     created: dict[str, object] = {}
 
@@ -335,6 +345,7 @@ def test_create_task_passes_asr_preset_to_registry(app, tmp_path, monkeypatch) -
     created: dict[str, object] = {}
 
     def fake_create(path, input_type, source_lang=None, glossary=None, **kwargs):
+        created["source_lang"] = source_lang
         created.update(kwargs)
 
         progress = SimpleNamespace(
@@ -365,6 +376,8 @@ def test_create_task_passes_asr_preset_to_registry(app, tmp_path, monkeypatch) -
             "asr_preset": "whisperx-silero-optimized",
             "asr_engine": "whisperx",
             "asr_model": "large-v3-turbo",
+            "source_language": "ja",
+            "workflow_mode": "advanced",
         },
     )
 
@@ -372,3 +385,5 @@ def test_create_task_passes_asr_preset_to_registry(app, tmp_path, monkeypatch) -
     assert response.json()["progress"]["processed_seconds"] == 12.0
     assert created["asr_preset"] == "whisperx-silero-optimized"
     assert created["asr_engine"] == "whisperx"
+    assert created["source_lang"] == "ja"
+    assert created["workflow_mode"] == "advanced"

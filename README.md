@@ -261,13 +261,15 @@ The public package is written only under `artifacts/`; local `config.json`, cach
 
 ## Release Notes
 
-当前公开版本：`0.1.2`
+当前公开版本：`0.1.3`
 
 - 支持常见音频格式直接输入。
 - 支持 `.m4s` 音频任务推断。
 - 设置页使用显式保存，失败时保留草稿并显示错误。
 - 新增“是否翻译”开关。
 - 公开 Release 使用独立脱敏 portable 包。
+- 新增基础/进阶工作流，可在任务创建时独立选择。
+- 默认使用 SenseVoice 自动识别，并支持任务级切换日语和其他 ASR preset。
 
 ## License
 

@@ -65,6 +65,7 @@ def _create_batch_with_options(registry, path: Path, request: CreateTaskRequest)
         "asr_preset": request.asr_preset,
         "asr_engine": request.asr_engine,
         "asr_model": request.asr_model,
+        "workflow_mode": request.workflow_mode,
     }
     params = inspect.signature(registry.create).parameters
     if any(parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in params.values()):
@@ -116,6 +117,7 @@ def _legacy_task_snapshot(task) -> dict:
         "processing_summary": result.get("processing_summary", {}) if result else {},
         "selected_asr_model": result.get("selected_asr_model") if result else None,
         "selected_translation_model": result.get("selected_translation_model") if result else None,
+        "workflow_mode": getattr(task, "workflow_mode", None),
         "result": result,
         "artifacts": _artifact_entries(task),
     }
@@ -170,6 +172,7 @@ def _create_task_with_options(registry, path: Path, input_type: InputType, reque
         "target_language": request.target_language,
         "translation_profile": request.translation_profile,
         "fallback_chain": request.fallback_chain,
+        "workflow_mode": request.workflow_mode,
     }
     params = inspect.signature(registry.create).parameters
     accepts_kwargs = any(parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in params.values())

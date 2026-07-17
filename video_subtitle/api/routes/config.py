@@ -198,6 +198,9 @@ def from_frontend_config(cfg: dict, existing: dict | None = None) -> dict:
             }
         normalized.setdefault("llm", {})["profiles"] = profiles
     if "translation" in cfg:
+        source_language = cfg["translation"].get("source_language")
+        if source_language:
+            normalized.setdefault("asr", {})["language"] = source_language
         primary_profile = cfg["translation"].get("primary_profile", "")
         fallback_chain = cfg["translation"].get("fallback_chain", [])
         # 后端执行链仍使用一个有序列表；前端将第一项显示为主翻译，其余项显示为 fallback。
