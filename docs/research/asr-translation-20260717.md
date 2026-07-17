@@ -445,3 +445,28 @@ or allowing manual replacement.
 
 No Japanese ASR text or Chinese reference text from these windows was read to
 make this commitment.
+
+## Faithful-natural recovery result
+
+The single allowed recovery candidate was tested on the 101-cue development
+set only. Raw direct and faithful-natural each used ten requests with zero
+retries. Wall-clock time was 14.28 seconds for raw and 13.99 seconds for
+faithful-natural, so the candidate passed the speed and single-pass gates. Both
+outputs preserved all 101 source cues and exact timestamps.
+
+The files were randomized under anonymous A/B labels before two isolated
+reviews; `A` was faithful-natural and `B` was raw direct. Both reviewers returned
+`PASS_LABEL=NONE`. The readability review found that A raised median
+naturalness from 3 to 4 and reduced aggregate weighted errors, but also added
+at least one certain critical error that B did not contain. The semantic review
+also found A more natural, but its weighted semantic error total was higher
+than B. Thus the added naturalization instruction reproduced the same failure
+mode seen earlier: smoother Chinese can turn uncertain ASR fragments into
+confident wrong meaning.
+
+The preregistered stopping rule now applies. Faithful-natural does not enter the
+selection set; no additional prompt candidates are allowed; holdout 2 remains
+sealed at the audio-manifest level; and no full-film DeepSeek translation is
+run. Raw direct remains the safest observed translation candidate, but the
+split naturalness decision on holdout 1 means this research does **not** claim
+that it meets or exceeds the supplied Chinese reference overall.

@@ -85,8 +85,18 @@ STYLE_INSTRUCTIONS = [
     "在不改变原意的前提下，使用自然、简洁、口语化的中文字幕表达。",
 ]
 
+FAITHFUL_NATURAL_INSTRUCTIONS = [
+    "先忠实判断每条可确定的含义，再用自然简体中文语序和口语表达；不要保留生硬的日语语序。",
+    "只可在含义明确时调整语序、功能词和中文中可自然省略的成分，不得新增角色、说话人、动作、对象、因果、时间、人物关系或称谓。",
+    "原文破碎或疑似识别错误时，只翻译可确定部分并保留不确定性，不要把猜测写成完整事实。",
+    "表达尽量简洁，但不得删掉否定、程度、对象、数量、先后关系、语气或关键重复。",
+]
+
 RAW_DIRECT_INSTRUCTIONS = list(BASE_TRANSLATION_INSTRUCTIONS)
 SUBTITLE_STYLE_INSTRUCTIONS = list(BASE_TRANSLATION_INSTRUCTIONS) + list(STYLE_INSTRUCTIONS)
+FAITHFUL_NATURAL_DIRECT_INSTRUCTIONS = list(BASE_TRANSLATION_INSTRUCTIONS) + list(
+    FAITHFUL_NATURAL_INSTRUCTIONS
+)
 
 CANDIDATES = [
     Candidate(
@@ -109,6 +119,13 @@ CANDIDATES = [
         system_prompt=SUBTITLE_SYSTEM_PROMPT,
         user_instructions=SUBTITLE_STYLE_INSTRUCTIONS,
         use_context=True,
+    ),
+    Candidate(
+        key="faithful-natural",
+        name="faithful natural direct",
+        system_prompt=SUBTITLE_SYSTEM_PROMPT,
+        user_instructions=FAITHFUL_NATURAL_DIRECT_INSTRUCTIONS,
+        use_context=False,
     ),
 ]
 

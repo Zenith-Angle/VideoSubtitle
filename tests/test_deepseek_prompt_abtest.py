@@ -269,26 +269,37 @@ def test_dry_run_report_contains_no_source_text_or_path(tmp_path: Path) -> None:
 
 
 def test_candidates_are_cumulative_ablation() -> None:
-    raw, subtitle, context = abtest.CANDIDATES
-    assert [candidate.key for candidate in abtest.CANDIDATES] == ["raw", "subtitle", "context"]
+    raw, subtitle, context, faithful_natural = abtest.CANDIDATES
+    assert [candidate.key for candidate in abtest.CANDIDATES] == [
+        "raw",
+        "subtitle",
+        "context",
+        "faithful-natural",
+    ]
     assert raw.system_prompt == subtitle.system_prompt == context.system_prompt
+    assert faithful_natural.system_prompt == raw.system_prompt
     assert raw.use_context is False and subtitle.use_context is False and context.use_context is True
+    assert faithful_natural.use_context is False
     assert subtitle.user_instructions[: len(raw.user_instructions)] == raw.user_instructions
     assert subtitle.user_instructions[len(raw.user_instructions) :] == abtest.STYLE_INSTRUCTIONS
     assert context.user_instructions == subtitle.user_instructions
-    assert len({abtest.candidate_hash(candidate) for candidate in abtest.CANDIDATES}) == 3
+    assert faithful_natural.user_instructions[: len(raw.user_instructions)] == raw.user_instructions
+    assert faithful_natural.user_instructions[len(raw.user_instructions) :] == abtest.FAITHFUL_NATURAL_INSTRUCTIONS
+    assert len({abtest.candidate_hash(candidate) for candidate in abtest.CANDIDATES}) == 4
 
 
 def test_only_scene_context_candidate_receives_context() -> None:
     batch = [abtest.SrtBlock(2, "00:00:02,000", "00:00:03,000", "current")]
     before = [abtest.SrtBlock(1, "00:00:00,000", "00:00:01,000", "before")]
     after = [abtest.SrtBlock(3, "00:00:04,000", "00:00:05,000", "after")]
-    raw, subtitle, context = abtest.CANDIDATES
+    raw, subtitle, context, faithful_natural = abtest.CANDIDATES
     raw_prompt = abtest.build_user_prompt(batch, raw, before, after)
     subtitle_prompt = abtest.build_user_prompt(batch, subtitle, before, after)
     context_prompt = abtest.build_user_prompt(batch, context, before, after)
+    faithful_prompt = abtest.build_user_prompt(batch, faithful_natural, before, after)
     assert "前文" not in raw_prompt and "后文" not in raw_prompt
     assert "前文" not in subtitle_prompt and "后文" not in subtitle_prompt
+    assert "前文" not in faithful_prompt and "后文" not in faithful_prompt
     assert "前文 1. before" in context_prompt and "后文 3. after" in context_prompt
     assert "current" in raw_prompt and "current" in subtitle_prompt and "current" in context_prompt
 
@@ -308,9 +319,9 @@ def test_dry_run_hashes_and_budget_numbers_cover_all_candidates(tmp_path: Path) 
         max_total_tokens=9999,
         max_attempts=2,
     )
-    assert len({item["hash"] for item in report["candidates"]}) == 3
-    assert report["logical_requests"] == 6
-    assert report["worst_case_network_attempts"] == 12
+    assert len({item["hash"] for item in report["candidates"]}) == 4
+    assert report["logical_requests"] == 8
+    assert report["worst_case_network_attempts"] == 16
     assert report["aggregate_reserved_upper_bound"] == (
         report["aggregate_estimated_input_tokens"] + report["aggregate_max_output_tokens"]
     ) * 2
