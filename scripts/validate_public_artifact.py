@@ -10,6 +10,11 @@ from typing import Any
 SENSITIVE_KEY = re.compile(r"(?i)(api[-_]?key|access[-_]?token|secret|password)")
 TOKEN_VALUE = re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")
 TEXT_SUFFIXES = {".json", ".toml", ".yaml", ".yml", ".env", ".txt", ".md", ".ps1", ".py", ".js", ".html"}
+FORBIDDEN_RUNTIME_PATHS = {
+    "embedded-python/backend/cache",
+    "embedded-python/backend/logs",
+    "embedded-python/logs",
+}
 
 
 def _contains_json_secret(value: Any) -> bool:
@@ -27,12 +32,16 @@ def _contains_json_secret(value: Any) -> bool:
 def validate(root: Path) -> list[str]:
     errors: list[str] = []
     forbidden = {"config.json", ".env", ".env.local"}
+    for relative in FORBIDDEN_RUNTIME_PATHS:
+        if root.joinpath(*relative.split("/")).exists():
+            errors.append(f"forbidden runtime state: {relative}")
     for path in root.rglob("*"):
         if not path.is_file():
             continue
         relative = path.relative_to(root)
-        if path.name.lower() in forbidden and path.parent == root:
-            errors.append(f"forbidden runtime configuration: {relative}")
+        relative_display = relative.as_posix()
+        if path.name.lower() in forbidden:
+            errors.append(f"forbidden runtime configuration: {relative_display}")
             continue
         if path.suffix.lower() not in TEXT_SUFFIXES or path.stat().st_size > 5_000_000:
             continue
@@ -43,11 +52,11 @@ def validate(root: Path) -> list[str]:
         if path.suffix.lower() == ".json":
             try:
                 if _contains_json_secret(json.loads(text)):
-                    errors.append(f"non-empty secret field: {relative}")
+                    errors.append(f"non-empty secret field: {relative_display}")
             except json.JSONDecodeError:
-                errors.append(f"invalid JSON artifact: {relative}")
+                errors.append(f"invalid JSON artifact: {relative_display}")
         if TOKEN_VALUE.search(text):
-            errors.append(f"token-like value: {relative}")
+            errors.append(f"token-like value: {relative_display}")
     return sorted(set(errors))
 
 

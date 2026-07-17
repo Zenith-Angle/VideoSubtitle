@@ -41,6 +41,47 @@ foreach ($name in $allowList) {
     }
 }
 
+# A reused embedded runtime can contain state from older releases. Remove only
+# the known generated paths inside the already-contained public output.
+$runtimeStatePaths = @(
+    "embedded-python\backend\config.json",
+    "embedded-python\backend\cache",
+    "embedded-python\backend\logs",
+    "embedded-python\logs"
+)
+$outputPrefix = $outputPath.TrimEnd('\') + '\'
+foreach ($relativePath in $runtimeStatePaths) {
+    $candidate = [System.IO.Path]::GetFullPath((Join-Path $outputPath $relativePath))
+    if ($candidate -notlike "$outputPrefix*") {
+        throw "Refusing to remove runtime state outside public output: $candidate"
+    }
+    if (Test-Path -LiteralPath $candidate) {
+        Remove-Item -LiteralPath $candidate -Recurse -Force
+    }
+}
+
+$embeddedRoot = Join-Path $outputPath "embedded-python"
+$runtimeDll = Get-ChildItem -LiteralPath $embeddedRoot -Filter "python3*.dll" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+$runtimeComplete = (
+    (Test-Path -LiteralPath (Join-Path $embeddedRoot "python.exe")) -and
+    $null -ne $runtimeDll -and
+    (Test-Path -LiteralPath (Join-Path $embeddedRoot "Lib\os.py"))
+)
+$runtimeMode = if ($runtimeComplete) { "embedded" } else { "thin-local" }
+$runtimeNotice = @"
+VideoSubtitle release runtime
+
+Runtime mode: $runtimeMode
+
+- thin-local: requires a compatible system Python environment with the packages in requirements-runtime.txt.
+- embedded: includes a Python standard runtime, but optional ASR providers and model assets may still be external.
+- Model assets are not included in this package.
+"@
+Set-Content -LiteralPath (Join-Path $outputPath "RUNTIME-NOTICE.txt") -Value $runtimeNotice -Encoding UTF8
+if (-not $runtimeComplete) {
+    Write-Warning "Public artifact is a thin local package; see RUNTIME-NOTICE.txt"
+}
+
 & $Python (Join-Path $scriptDir "validate_public_artifact.py") $outputPath
 if ($LASTEXITCODE -ne 0) {
     throw "Public artifact secret validation failed"

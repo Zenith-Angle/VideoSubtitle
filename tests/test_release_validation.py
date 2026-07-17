@@ -20,6 +20,19 @@ def test_public_artifact_validator_rejects_runtime_config_and_secret(tmp_path) -
     assert any("non-empty secret field" in error for error in errors)
 
 
+def test_public_artifact_validator_rejects_nested_legacy_state(tmp_path) -> None:
+    backend = tmp_path / "embedded-python" / "backend"
+    (backend / "cache").mkdir(parents=True)
+    (backend / "logs").mkdir()
+    (backend / "config.json").write_text("{}", encoding="utf-8")
+
+    errors = validate(tmp_path)
+
+    assert any("embedded-python/backend/config.json" in error for error in errors)
+    assert any("forbidden runtime state: embedded-python/backend/cache" in error for error in errors)
+    assert any("forbidden runtime state: embedded-python/backend/logs" in error for error in errors)
+
+
 def test_public_artifact_validator_accepts_redacted_defaults(tmp_path) -> None:
     (tmp_path / "settings.json").write_text(json.dumps({"api_key": "", "token": "********"}), encoding="utf-8")
 

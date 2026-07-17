@@ -67,7 +67,7 @@ def validate() -> list[str]:
         if required not in build:
             errors.append(f"Release build is missing required gate: {required}")
     public_build = (ROOT / "scripts" / "build_public_release.ps1").read_text(encoding="utf-8")
-    for required in ("$allowList", "validate_public_artifact.py", "artifacts"):
+    for required in ("$allowList", "$runtimeStatePaths", "$runtimeComplete", "RUNTIME-NOTICE.txt", "validate_public_artifact.py", "artifacts"):
         if required not in public_build:
             errors.append(f"Public package build is missing required gate: {required}")
 

@@ -102,6 +102,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_release.ps1 
 
 构建会刷新本机 `release/` 目录。`release/config.json` 属于本机运行配置，可能包含 API Key，默认不进入 Git。
 
+`-SkipInstall` 是本机快速构建：它复用已有 `release/embedded-python`，不会自动补齐缺失的 Python DLL、标准库或 provider 依赖。公共包会写入 `RUNTIME-NOTICE.txt` 标明 `embedded` 或 `thin-local`；只有前者才包含完整 Python 标准运行时。模型资产和可选 ASR provider 仍需单独准备。Tauri 生成的 MSI/NSIS 仅证明桌面壳完成构建，不等同于已经验证离线自包含安装。
+
 ## How To Use
 
 1. 打开桌面应用或访问后端托管的前端页面。
@@ -175,7 +177,7 @@ release/config.json
 
 - `release/config.json` 可能包含 API Key，不应提交。
 - `.env*`、`models/`、`release/embedded-python/`、`cache/`、`logs/` 默认被忽略。
-- 对外发布 portable 包前，应复制一份独立发布目录并清空 `api_key` 等字段。
+- 对外发布包前，应使用 `build_public_release.ps1` 生成独立目录，并检查 `RUNTIME-NOTICE.txt`。
 - 默认配置中的 API Key 为空，公开仓库不包含个人凭证。
 - 配置读取接口只返回 API Key 掩码；未修改的掩码在保存时会保留本机真实密钥。
 
@@ -257,7 +259,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_public_relea
 
 The public package is written only under `artifacts/`; local `config.json`, cache and logs are never copied.
 
-`requirements-runtime.txt` 定义 portable 包的核心运行能力。SenseVoice/FunASR 和 WhisperX 是可选 provider；只有对应依赖和模型资产都存在时，模型状态页才会报告可用。
+`requirements-runtime.txt` 定义发布包的核心运行能力。SenseVoice/FunASR 和 WhisperX 是可选 provider；只有对应依赖和模型资产都存在时，模型状态页才会报告可用。
 
 ## Release Notes
 
@@ -267,7 +269,7 @@ The public package is written only under `artifacts/`; local `config.json`, cach
 - 支持 `.m4s` 音频任务推断。
 - 设置页使用显式保存，失败时保留草稿并显示错误。
 - 新增“是否翻译”开关。
-- 公开 Release 使用独立脱敏 portable 包。
+- 公开 Release 使用独立脱敏发布包，并显式标注运行时完整性。
 - 新增基础/进阶工作流，可在任务创建时独立选择。
 - 默认使用 SenseVoice 自动识别，并支持任务级切换日语和其他 ASR preset。
 
