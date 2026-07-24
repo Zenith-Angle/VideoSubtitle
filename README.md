@@ -17,10 +17,10 @@ VideoSubtitle 是一个本地优先的字幕生成与翻译桌面工作台。它
 - **多输入格式**：支持视频、音频、SRT 字幕和批量目录任务。
 - **常见音频直输**：支持 `mp3`、`wav`、`m4a`、`m4s`、`aac`、`flac`、`ogg`、`opus`、`wma`、`aiff`、`aif`。
 - **统一 ASR 链路**：音视频通过 `ffmpeg` 转为 16k mono wav，再进入 ASR。
-- **字幕后处理**：识别或导入字幕后先整理时间轴、切分长句，再进入翻译阶段。
+- **全文 JSON 流水线**：基础模式在本地规范化字幕 JSON 后执行一次全文翻译；进阶模式使用三份完整 ASR 文档执行全文校正与翻译。
 - **可选翻译**：可关闭“是否翻译”，只生成整理后的原文字幕。
 - **多翻译 Profile**：支持主翻译与 fallback 链，LLM Profile 单独保存生效。
-- **本地配置安全边界**：本机 `release/config.json` 可保留 API Key；公开发布包需要单独脱敏。
+- **本地配置安全边界**：本机 `release/config.json` 可保留 API Key；公开发布包不会复制该文件。
 - **会话隔离与密钥脱敏**：REST/WS 使用进程级会话，配置读取只返回密钥掩码。
 
 ## Tech Stack
@@ -60,7 +60,7 @@ VideoSubtitle 解决的是一个具体的本地字幕流水线问题：
 
 - [GitHub Releases](https://github.com/Zenith-Angle/VideoSubtitle/releases)
 
-公开发布包使用脱敏配置。首次运行后需要在设置页填写自己的 LLM Profile、API Key 或本地模型路径。
+公开发布包不包含本机 `config.json`、缓存、日志或模型。首次运行后需要在设置页填写自己的 LLM Profile、API Key 或本地模型路径。
 
 ### Run Backend Locally
 
@@ -110,9 +110,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_release.ps1 
 2. 在任务创建区域选择输入类型：视频、音频、字幕或批量。
 3. 拖入文件，或通过文件选择器选择输入路径。
 4. 在配置页选择 ASR Preset、源语言、目标语言和是否翻译。
-5. 配置 LLM Profile：
-   - 普通设置修改后即时保存。
-   - LLM Profile 字段需要点击“保存 LLM 配置”后生效。
+5. 展开 LLM Profile，配置翻译模型、API Key 和 API 地址，然后点击“保存配置”。
 6. 创建任务并等待输出。
 
 输出规则：
@@ -130,13 +128,19 @@ flowchart LR
     UI["Tauri + React UI"] --> API["FastAPI backend"]
     API --> Task["TaskRegistry / BatchRegistry"]
     Task --> Media["AudioService\nffmpeg / ffprobe"]
-    Media --> ASR["ASRService\nfaster-whisper / SenseVoice / WhisperX"]
-    ASR --> Subtitle["SubtitleService\nparse / normalize / write SRT"]
-    Subtitle --> Decision{"translation.enabled?"}
-    Decision -- "No" --> Output["Original / cleaned SRT"]
-    Decision -- "Yes" --> Translate["TranslationService\nprofile + fallback chain"]
-    Translate --> Cache["Checkpoint / cache"]
-    Cache --> Output
+    Task --> SubtitleInput["SRT input"]
+    Media --> Mode{"workflow mode"}
+    Mode -- "basic" --> PrimaryASR["Selected ASR"]
+    Mode -- "advanced" --> ThreeASR["Three complete ASR tracks"]
+    SubtitleInput --> Normalize["Local JSON normalization"]
+    PrimaryASR --> Normalize
+    ThreeASR --> Correct["Whole-document LLM correction"]
+    Correct --> Translate["Whole-document LLM translation"]
+    Normalize --> Decision{"translation.enabled?"}
+    Decision -- "No" --> Artifacts["Temporary artifact tree"]
+    Decision -- "Yes" --> Translate
+    Translate --> Artifacts
+    Artifacts --> Publish["Exact final subtitle publisher"]
 ```
 
 核心目录：
@@ -177,7 +181,7 @@ release/config.json
 安全边界：
 
 - `release/config.json` 可能包含 API Key，不应提交。
-- `.env*`、`models/`、`release/embedded-python/`、`cache/`、`logs/` 默认被忽略。
+- `.env*`、`models/`、`release/embedded-python/`、`cache/`、`logs/`、`.tmp-tests/`、`artifacts/` 默认被忽略。
 - 对外发布包前，应使用 `build_public_release.ps1` 生成独立目录，并检查 `RUNTIME-NOTICE.txt`。
 - 默认配置中的 API Key 为空，公开仓库不包含个人凭证。
 - 配置读取接口只返回 API Key 掩码；未修改的掩码在保存时会保留本机真实密钥。
@@ -193,19 +197,17 @@ release/config.json
 
 实际解码能力取决于本机 `ffmpeg` 构建支持。
 
-## Advanced ASR Consensus
+## Basic And Advanced Workflows
 
-进阶媒体任务使用可审计的多路识别与保守共识，不把三个模型当作等权真值：
+基础和进阶工作流共享同一份全文 JSON 契约，但输入准备方式不同：
 
-- 用户选择的 ASR 是主时间轴；日语任务还会运行 SenseVoice `auto` 候选和一个诊断候选。
-- 三份原始候选以 `*_asr-<n>_<preset>.srt` 写入输出目录并生成 sidecar。候选按时间重叠对齐，不按 cue 序号硬拼。
-- 主时间轴必须通过严格的整轨结构门禁；辅助轨若只在局部出现长段、循环重复或重叠，则降级为逐窗口准入，只有与当前时间窗重叠且局部健康的 cue 才会提交给 LLM。
-- 至少两条轨在当前窗口可用时，LLM 才能逐 cue 纠错；每项改写必须引用真实的非主轨 cue，且新文本必须得到局部文本相似性支持，否则回退主轨。
-- LLM 永远不能修改时间轴或输出条数。共识原文继续使用项目约定的 `_jp.srt` 后缀，语言元数据使用 `ja`，再进入保真翻译。
-- 共识 cache 绑定音频内容 SHA-256、完整轨道时间/文本、ASR 参数和 LLM 身份。损坏、取消或请求失败不会留下可命中的部分结果。
-- 进阶共识会把健康 ASR 文本提交给配置的远程 LLM。需要完全本地处理时，应使用基础工作流或本地 completion profile。
+- **基础模式**：媒体使用用户选择的单一路 ASR；已有 SRT 直接进入本地规范化。系统完成确定性的合并、切分与 JSON 转换后，以一次全文请求执行翻译。
+- **进阶模式**：仅接受媒体输入，并生成三份完整 ASR 候选文档。远程 LLM 先根据三份全文 JSON 生成完整校正文档，再以第二次全文请求生成完整译文。
+- **内容标签**：选择 `JAV` 时，校正与翻译请求都会附加对应的内容语境规则。
+- **可审计产物**：ASR 候选、原文、校正结果、译文的 JSON/SRT 和 sidecar 都保存在 `字幕临时文件` 树中。
+- **最终发布**：视频任务只把完成后的精确同名 `.srt` 原子发布到源视频旁；未知或被用户修改的同名目标不会被静默覆盖。
 
-已有 SRT 输入仍可运行保守的单源异常规划；预测补写和翻译后自然化默认关闭。翻译层还会拒绝连续源文回显和大段目标语言残留，失败批次只做有限二分重试，不能写入 cache/checkpoint。
+全文 LLM 请求可能包含完整字幕文本。需要完全本地处理时，应关闭远程翻译，或配置本地兼容的 completion 服务。
 
 ## Development
 
@@ -274,7 +276,10 @@ The public package is written only under `artifacts/`; local `config.json`, cach
 - 新增“是否翻译”开关。
 - 公开 Release 使用独立脱敏发布包，并显式标注运行时完整性。
 - 新增基础/进阶工作流，可在任务创建时独立选择。
-- 进阶媒体任务新增三路 ASR 审计、结构门禁、证据约束的 LLM 共识和翻译回显保护。
+- 基础模式采用本地 JSON 规范化与单次全文翻译；进阶模式采用三路完整 ASR、全文校正和全文翻译。
+- 新增 `JAV` 内容标签，为全文校正与翻译附加专用语境规则。
+- 中间 JSON/SRT/sidecar 统一进入 `字幕临时文件`，视频旁只发布完成后的精确同名字幕。
+- 更新应用品牌图标及前端、Tauri 和 release 静态资源。
 - 默认使用 SenseVoice 自动识别，并支持任务级切换日语和其他 ASR preset。
 
 ## License

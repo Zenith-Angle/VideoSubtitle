@@ -4,6 +4,8 @@ __pycache__/
 *.pyo
 *.pyd
 .pytest_cache/
+.pytest-local/
+.tmp-tests/
 .mypy_cache/
 .ruff_cache/
 .venv/
@@ -20,6 +22,7 @@ frontend/src-tauri/target/
 
 # 运行时缓存、日志与进程标记
 cache/
+artifacts/
 logs/
 release/cache/
 release/logs/
