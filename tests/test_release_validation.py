@@ -48,3 +48,11 @@ def test_public_artifact_validator_rejects_absolute_windows_paths(tmp_path) -> N
     errors = validate(tmp_path)
 
     assert errors == ["absolute Windows path: MODELS.txt"]
+
+
+def test_public_artifact_validator_ignores_standard_library_path_examples(tmp_path) -> None:
+    runtime_doc = tmp_path / "embedded-python" / "Lib" / "pathlib.py"
+    runtime_doc.parent.mkdir(parents=True)
+    runtime_doc.write_text("example = r'C:\\example\\file.txt'", encoding="utf-8")
+
+    assert validate(tmp_path) == []

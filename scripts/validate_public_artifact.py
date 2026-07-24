@@ -58,7 +58,11 @@ def validate(root: Path) -> list[str]:
                 errors.append(f"invalid JSON artifact: {relative_display}")
         if TOKEN_VALUE.search(text):
             errors.append(f"token-like value: {relative_display}")
-        if WINDOWS_ABSOLUTE_PATH.search(text):
+        is_embedded_library = relative.parts[:1] == ("embedded-python",) and relative.parts[:2] != (
+            "embedded-python",
+            "backend",
+        )
+        if not is_embedded_library and WINDOWS_ABSOLUTE_PATH.search(text):
             errors.append(f"absolute Windows path: {relative_display}")
     return sorted(set(errors))
 

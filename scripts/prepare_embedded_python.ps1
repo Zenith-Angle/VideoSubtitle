@@ -43,9 +43,16 @@ if (-not (Test-Path $requirementsPath)) {
 
 New-Item -ItemType Directory -Force -Path $releasePath | Out-Null
 
-if (-not (Test-Path $embeddedPath)) {
-    New-Item -ItemType Directory -Force -Path $embeddedPath | Out-Null
+$releaseFullPath = [System.IO.Path]::GetFullPath($releasePath)
+$embeddedFullPath = [System.IO.Path]::GetFullPath($embeddedPath)
+$releasePrefix = $releaseFullPath.TrimEnd('\') + '\'
+if ($embeddedFullPath -notlike "$releasePrefix*") {
+    throw "Embedded runtime must stay inside the release directory: $embeddedFullPath"
 }
+if ($Force -and (Test-Path -LiteralPath $embeddedFullPath)) {
+    Remove-Item -LiteralPath $embeddedFullPath -Recurse -Force
+}
+New-Item -ItemType Directory -Force -Path $embeddedFullPath | Out-Null
 
 $pythonCommand = Get-Command $Python -ErrorAction SilentlyContinue
 if (-not $pythonCommand -or -not (Test-Path $pythonCommand.Source)) {
@@ -63,6 +70,25 @@ if (-not (Test-Path $pythonExeTarget)) {
 if (-not (Test-Path $pythonExeTarget)) {
     Copy-Item -LiteralPath $pythonExeSource -Destination $pythonExeTarget -Force
 }
+
+# The source Python installation can contain unrelated global packages and scripts.
+# Recreate these generated locations so the public runtime contains only declared
+# runtime dependencies installed below.
+$embeddedPrefix = $embeddedFullPath.TrimEnd('\') + '\'
+$generatedPythonPaths = @(
+    (Join-Path $embeddedPath "Lib\site-packages"),
+    (Join-Path $embeddedPath "Scripts")
+)
+foreach ($candidate in $generatedPythonPaths) {
+    $candidateFullPath = [System.IO.Path]::GetFullPath($candidate)
+    if ($candidateFullPath -notlike "$embeddedPrefix*") {
+        throw "Refusing to clean generated Python path outside embedded runtime: $candidateFullPath"
+    }
+    if (Test-Path -LiteralPath $candidateFullPath) {
+        Remove-Item -LiteralPath $candidateFullPath -Recurse -Force
+    }
+}
+New-Item -ItemType Directory -Force -Path (Join-Path $embeddedPath "Lib\site-packages") | Out-Null
 
 if (-not (Test-Path $backendPath)) {
     New-Item -ItemType Directory -Force -Path $backendPath | Out-Null
@@ -84,7 +110,7 @@ $launcher = @"
 if (Test-Path `$pythonExe) {
     & `$pythonExe -m video_subtitle.main @args
 } else {
-    & "$Python" -m video_subtitle.main @args
+    & "python" -m video_subtitle.main @args
 }
 "@
 Set-Content -LiteralPath (Join-Path $releasePath "run-backend.ps1") -Value $launcher -Encoding UTF8
@@ -102,6 +128,10 @@ VideoSubtitle release model policy
 Set-Content -LiteralPath (Join-Path $releasePath "MODELS.txt") -Value $modelNote -Encoding UTF8
 
 if (-not $SkipInstall) {
+    & $pythonExeTarget -s -m ensurepip --upgrade
+    if ($LASTEXITCODE -ne 0) {
+        throw "Embedded Python ensurepip failed"
+    }
     & $pythonExeTarget -s -m pip install -r $requirementsPath
     if ($LASTEXITCODE -ne 0) {
         throw "Embedded Python dependency installation failed"
