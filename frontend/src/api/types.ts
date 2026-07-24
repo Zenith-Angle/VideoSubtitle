@@ -66,6 +66,7 @@ export interface TaskRecord {
   processed_seconds?: number | null;
   duration_seconds?: number | null;
   message?: string;
+  error?: string;
   output_path?: string;
   created_at?: string;
   updated_at?: string;

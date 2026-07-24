@@ -117,8 +117,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_release.ps1 
 
 输出规则：
 
-- 视频/音频任务会写出原文语言后缀 SRT，例如 `movie_eng.srt`。
-- 字幕导入任务会写出整理后的 sidecar，例如 `movie_JP.cleaned.srt`。
+- 视频翻译结果固定发布为输入目录旁的精确同名字幕，例如 `movie.mp4` 对应 `movie.srt`；音频和字幕任务沿用安全的 `chinese_srt_path` 命名。
+- 原文、ASR 候选、整理/校正 SRT、JSON 和 artifact sidecar 全部保存在专用的 `字幕临时文件` 树中。该目录会保留用于复查，批量扫描会主动剪枝，不会把其中的文件当成输入。
+- 任务创建中的“临时文件位置”只选择临时树的上级目录；留空时在输入目录创建 `字幕临时文件`。浏览器上传没有本地原始目录，最终字幕保存在受管上传 output 根。
 - 翻译开启时会写出目标中文字幕文件，例如 `movie.srt`。
 - 翻译关闭时任务输出指向整理后的原文字幕，不生成中文字幕文件。
 

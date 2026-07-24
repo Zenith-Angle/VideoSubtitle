@@ -55,7 +55,17 @@ describe("task workflow settings", () => {
     expect(payload.content_profile).toBe("jav");
   });
 
-  it("renders the ASR consensus stage and advanced workflow precisely", () => {
+  it("forces subtitle input to basic because advanced requires three ASR tracks", () => {
+    const payload = buildTaskPayload(
+      defaultConfig,
+      { ...draft, mode: "subtitle", workflowMode: "advanced" },
+      true,
+    );
+
+    expect(payload.workflow_mode).toBe("basic");
+  });
+
+  it("renders the whole-film correction stage and advanced workflow precisely", () => {
     const task = {
       id: "task",
       status: "running",
@@ -63,9 +73,9 @@ describe("task workflow settings", () => {
       stage_progress: 50,
     };
 
-    expect(workflowModeLabel("advanced")).toBe("进阶共识");
-    expect(stageLabel("asr_reconciling")).toBe("ASR 共识校对");
-    expect(taskStageDetail(task, 50, 43)).toBe("50% · 多路证据校对");
-    expect(taskProgressCaption(task, 43)).toBe("ASR 共识校对 50%");
+    expect(workflowModeLabel("advanced")).toBe("进阶两阶段");
+    expect(stageLabel("asr_reconciling")).toBe("整片 AI 校正");
+    expect(taskStageDetail(task, 50, 43)).toBe("50% · 整片 AI 校正");
+    expect(taskProgressCaption(task, 43)).toBe("整片 AI 校正 50%");
   });
 });

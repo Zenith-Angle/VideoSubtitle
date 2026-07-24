@@ -17,19 +17,26 @@ from video_subtitle.domain.enums import InputType, TaskStage, TaskStatus
 from video_subtitle.domain.interfaces import TaskCallbacks
 from video_subtitle.domain.models import SubtitleSegment, TaskProgress, TaskResult
 from video_subtitle.infra.model_assets import asr_config_for_preset, resolve_asr_preset
+from video_subtitle.services.advanced_pipeline_service import (
+    AdvancedInputTrack,
+    JsonSubtitlePipelineService,
+    document_from_segments,
+    document_json,
+)
 from video_subtitle.services.asr_service import ASRService
-from video_subtitle.services.asr_consensus_service import ASRConsensusService, ASRTrack
 from video_subtitle.services.audio_service import AudioService
-from video_subtitle.services.cache_service import apply_translations
 from video_subtitle.services.subtitle_service import SubtitleService
-from video_subtitle.services.subtitle_planning_service import SubtitlePlanningResult, SubtitlePlanningService
-from video_subtitle.services.translation_service import TranslationInterrupted, TranslationService
-from video_subtitle.services.artifact_service import OutputReservation
+from video_subtitle.infra.errors import TranslationInterrupted
+from video_subtitle.services.artifact_service import (
+    FinalSubtitlePublisher,
+    OutputLayout,
+    OutputReservation,
+    build_output_layout,
+)
 from video_subtitle.services.upload_service import UploadStore
 from video_subtitle.utils.file_utils import (
     asr_candidate_srt_path,
     chinese_srt_path,
-    content_sha256,
     language_suffix,
     normalize_subtitle_stem,
     original_srt_path,
@@ -115,6 +122,10 @@ class ManagedTask(TaskCallbacks):
         with self._state_lock:
             self.progress.status = status
             if stage is not None:
+                if stage != self.progress.stage:
+                    self.progress.stage_progress = 0
+                    self.progress.processed_seconds = None
+                    self.progress.duration_seconds = None
                 self.progress.stage = stage
             self.progress.updated_at = time.monotonic()
 
@@ -175,7 +186,7 @@ class ManagedTask(TaskCallbacks):
                 "translated_count": self.progress.translated_count,
                 "processed_seconds": self.progress.processed_seconds,
                 "duration_seconds": self.progress.duration_seconds,
-                "message": self.progress.detail or self.error,
+                "message": self.error or self.progress.detail,
                 "output_path": output_path,
                 "output_dir": str(self.output_dir) if self.output_dir else None,
                 "target_language": self.target_language,
@@ -196,6 +207,9 @@ class ManagedTask(TaskCallbacks):
         self.wait_if_paused()
         with self._state_lock:
             self.progress.stage = stage
+            self.progress.stage_progress = 0
+            self.progress.processed_seconds = None
+            self.progress.duration_seconds = None
             self.progress.detail = detail
             self.progress.updated_at = time.monotonic()
         self._append_message({"type": "stage", "data": detail or stage.value})
@@ -233,6 +247,8 @@ class ManagedTask(TaskCallbacks):
     def on_error(self, message: str) -> None:
         with self._state_lock:
             self.error = message
+            self.progress.detail = message
+            self.progress.updated_at = time.monotonic()
         self._append_message({"type": "error", "data": message})
         logger.error("任务 %s 失败：%s", self.task_id, message)
 
@@ -284,42 +300,76 @@ class TaskService:
         self.audio = AudioService(config)
         self.asr = ASRService(config)
         self.subtitle = SubtitleService()
-        # TranslationService is kept source-compatible with older providers while
-        # allowing the task-local immutable patch used by newer implementations.
         self._translation_config = _TaskConfigView(config, self.task_config_patch)
         self.workflow_mode = normalize_workflow_mode(
             self._translation_config.get().get("workflow", {}).get("mode"),
             default="basic",
         )
         self.content_profile = normalize_content_profile(self.task_config_patch.get("content_profile"))
-        params = inspect.signature(TranslationService.__init__).parameters
-        if "task_config_patch" in params:
-            self.translation = TranslationService(self._translation_config, task_config_patch=self.task_config_patch)
-        elif "config_snapshot" in params:
-            self.translation = TranslationService(self._translation_config, config_snapshot=self.task_config_patch)
-        else:
-            self.translation = TranslationService(self._translation_config)
-            setattr(self.translation, "task_config_patch", copy.deepcopy(self.task_config_patch))
-        planning_config = copy.deepcopy(
-            self._translation_config.get().get("translation", {}).get("subtitle_planning", {})
-        )
-        planning_config.setdefault("cache_dir", self._translation_config.cache_dir())
-        self.subtitle_planner = SubtitlePlanningService(
-            config=planning_config,
-            config_manager=self._translation_config,
-        )
-        consensus_config = copy.deepcopy(
-            self._translation_config.get().get("asr_consensus", {})
-        )
-        consensus_config.setdefault(
-            "cache_dir",
-            self._translation_config.cache_dir() / "asr_consensus",
-        )
-        self.asr_consensus = ASRConsensusService(
-            completion_client=self.subtitle_planner.completion_client,
-            config=consensus_config,
-        )
+        self.json_pipeline: JsonSubtitlePipelineService | None = None
+        if self.workflow_mode == "advanced" or self._translation_enabled():
+            pipeline_config = copy.deepcopy(
+                self._translation_config.get().get("json_pipeline", {})
+            )
+            self.json_pipeline = JsonSubtitlePipelineService(
+                self._translation_config,
+                pipeline_config,
+            )
+        # Compatibility alias for integrations created during the advanced-only migration.
+        self.advanced_pipeline = self.json_pipeline if self.workflow_mode == "advanced" else None
         self._selected_asr_identity: str | None = None
+        self._selected_translation_identity: str | None = None
+        self._output_layout: OutputLayout | None = None
+        self._publisher = FinalSubtitlePublisher()
+
+    def _prepare_output_layout(self, source_path: Path, callbacks: TaskCallbacks) -> OutputLayout:
+        """Create the retained per-source run tree before writing any artifact."""
+
+        task_id = getattr(callbacks, "task_id", None)
+        managed_output = self.output_dir if self.task_config_patch.get("upload_id") else None
+        layout = build_output_layout(
+            source_path,
+            output_dir=self.output_dir,
+            task_id=str(task_id) if task_id else None,
+            managed_output_dir=managed_output,
+        )
+        layout.ensure()
+        self._output_layout = layout
+        return layout
+
+    def _layout_for(self, source_path: Path, callbacks: TaskCallbacks) -> OutputLayout:
+        if self._output_layout is None or self._output_layout.source_path != Path(source_path).expanduser().resolve(strict=False):
+            return self._prepare_output_layout(source_path, callbacks)
+        return self._output_layout
+
+    def _final_output_target(self, source_path: Path, input_type: str) -> Path:
+        # Only browser uploads may publish under the managed output root. A
+        # local explicit output_dir selects temporary storage, never the final
+        # subtitle destination.
+        target_dir = self.output_dir if self.task_config_patch.get("upload_id") else source_path.parent
+        return chinese_srt_path(
+            source_path,
+            input_type,
+            output_dir=target_dir,
+            target_language=self.target_language,
+        )
+
+    def _publish_translation(
+        self,
+        staging_path: Path,
+        source_path: Path,
+        input_type: str,
+        callbacks: TaskCallbacks,
+    ) -> Path:
+        layout = self._layout_for(source_path, callbacks)
+        target = self._final_output_target(source_path, input_type)
+        return self._publisher.publish(
+            staging_path,
+            source_path=source_path,
+            target_path=target,
+            publish_dir=layout.publish_dir,
+            task_id=getattr(callbacks, "task_id", None),
+        )
 
     def _selected_asr_model(self) -> str | None:
         if self._selected_asr_identity:
@@ -340,11 +390,32 @@ class TaskService:
             return str(asr.get("model") or asr.get("preset") or "") or None
 
     def _selected_translation_model(self) -> str | None:
-        selected = getattr(self.translation, "selected_model", None)
-        if selected:
-            return str(selected)
-        getter = getattr(self.translation, "selected_profile_model", None)
-        return str(getter()) if getter and getter() else None
+        if self._selected_translation_identity:
+            return self._selected_translation_identity
+        return None
+
+    def _write_text_artifact(
+        self,
+        preferred: Path,
+        text: str,
+        *,
+        role: str,
+        selected_model: str | None,
+        source_path: Path,
+        callbacks: TaskCallbacks,
+    ) -> Path:
+        reservation = OutputReservation.reserve(
+            preferred,
+            selected_model=selected_model,
+            role=role,
+            source=source_path,
+            task=getattr(callbacks, "task_id", None),
+        )
+        try:
+            return reservation.commit_text(text)
+        except Exception:
+            reservation.abort()
+            raise
 
     def _write_srt(
         self,
@@ -372,53 +443,6 @@ class TaskService:
             reservation.abort()
             raise
 
-    def _plan_subtitles(
-        self,
-        stage: str,
-        segments: list[SubtitleSegment],
-        callbacks: TaskCallbacks,
-    ):
-        planning = self._translation_config.get().get("translation", {}).get("subtitle_planning", {})
-        stage_enabled = planning.get("preprocess_enabled") if stage == "pre" else planning.get("postprocess_enabled")
-        if not planning.get("enabled") or not stage_enabled:
-            return SubtitlePlanningResult(
-                list(segments),
-                [],
-                {"enabled": False, "stage": stage, "accepted": 0, "fallback_windows": 0},
-            )
-
-        label = "翻译前字幕规划" if stage == "pre" else "翻译后字幕整理"
-        overall_start = 45 if stage == "pre" else 90
-        overall_end = 47 if stage == "pre" else 92
-
-        def report_planning_progress(completed: int, total: int) -> None:
-            stage_pct = 100 if total == 0 else round(completed * 100 / total)
-            overall = overall_start if total == 0 else round(
-                overall_start + (overall_end - overall_start) * completed / total
-            )
-            callbacks.on_progress(
-                overall,
-                stage_pct,
-                f"{label}：已处理 {completed}/{total} 个窗口",
-                {"total_segments": len(segments)},
-            )
-
-        callbacks.on_stage(TaskStage.POST_PROCESSING, f"正在进行{label}")
-        result = self.subtitle_planner.plan(
-            stage,
-            segments,
-            check_interrupt=lambda: self._pause_gate(callbacks),
-            progress_callback=report_planning_progress,
-        )
-        callbacks.on_progress(
-            47 if stage == "pre" else 92,
-            100,
-            f"{label}完成：接受 {result.summary.get('accepted', 0)} 个窗口，"
-            f"回退 {result.summary.get('fallback_windows', 0)} 个窗口",
-            {"total_segments": len(result.segments)},
-        )
-        return result
-
     def _pause_gate(self, callbacks: TaskCallbacks) -> None:
         gate = getattr(callbacks, "wait_if_paused", None)
         if gate:
@@ -445,20 +469,13 @@ class TaskService:
         return bool(self._translation_config.get().get("translation", {}).get("enabled", True))
 
     def _arrange_segments(self, segments: list[SubtitleSegment]) -> list[SubtitleSegment]:
-        mode = str(
-            self._translation_config.get().get("translation", {}).get("segmentation_mode", "conservative")
-        ).lower()
-        if mode == "basic":
-            return self.subtitle.basic_segments(segments)
-        if mode == "legacy":
-            return self.subtitle.normalize_segments(segments)
-        return self.subtitle.conservative_segments(segments)
+        return self.subtitle.basic_segments(segments)
 
-    def _consensus_enabled(self) -> bool:
-        config = self._translation_config.get().get("asr_consensus", {})
-        return self.workflow_mode == "advanced" and bool(config.get("enabled"))
+    def _advanced_enabled(self) -> bool:
+        config = self._translation_config.get().get("json_pipeline", {})
+        return self.workflow_mode == "advanced" and bool(config.get("correction_enabled"))
 
-    def _asr_consensus_requests(self) -> list[tuple[str, dict[str, Any]]]:
+    def _advanced_asr_requests(self) -> list[tuple[str, dict[str, Any]]]:
         root = self._translation_config.get()
         configured_asr = {**root.get("asr", {}), **(self.asr_config_override or {})}
         primary = resolve_asr_preset(
@@ -467,17 +484,14 @@ class TaskService:
             model=configured_asr.get("model"),
         ).name
         requested_language = str(configured_asr.get("language") or "auto")
-        consensus = root.get("asr_consensus", {}) or {}
-        templates = list(consensus.get("candidates") or [])
+        advanced = root.get("json_pipeline", {}) or {}
+        templates = list(advanced.get("tracks") or [])
         requests: list[tuple[str, dict[str, Any]]] = []
-        seen: set[tuple[str, str]] = set()
 
         def add(track_id: str, preset: str, language: str) -> None:
             resolved = resolve_asr_preset(preset).name
-            key = (resolved, language)
-            if key in seen or len(requests) >= 3:
+            if len(requests) >= 3:
                 return
-            seen.add(key)
             override: dict[str, Any] = asr_config_for_preset(resolved)
             override["language"] = language
             requests.append((track_id, override))
@@ -491,24 +505,19 @@ class TaskService:
             language = requested_language if template.get("language") == "requested" else str(template.get("language") or requested_language)
             add(str(template.get("id") or f"track-{position}"), preset, language)
 
-        # Complete a three-run request with distinct preset/language identities.
-        # This matters when the primary itself duplicates one configured challenger.
-        for preset in ("sensevoice-optimized", "large-v3-turbo", "whisperx-silero-optimized"):
-            add(f"fallback-{preset}", preset, requested_language)
-        if not requests:
-            add("primary", primary, requested_language)
+        if len(requests) != 3:
+            raise ValueError(f"进阶模式必须配置三条 ASR 轨，当前为 {len(requests)} 条")
         return requests
 
-    def _run_asr_consensus(
+    def _run_advanced_asr(
         self,
         audio_path: Path,
         media_path: Path,
         callbacks: TaskCallbacks,
-    ) -> tuple[list[SubtitleSegment], str, list[str], dict[str, Any]]:
-        requests = self._asr_consensus_requests()
-        tracks: list[ASRTrack] = []
-        warnings: list[str] = []
-        artifact_paths: list[str] = []
+    ) -> tuple[list[AdvancedInputTrack], str, list[dict[str, str]]]:
+        requests = self._advanced_asr_requests()
+        tracks: list[AdvancedInputTrack] = []
+        artifacts: list[dict[str, str]] = []
         total = len(requests)
 
         for position, (track_id, override) in enumerate(requests, start=1):
@@ -547,8 +556,9 @@ class TaskService:
                     for index, item in enumerate(transcript.segments, start=1)
                     if item.text.strip()
                 ]
+                layout = self._layout_for(media_path, callbacks)
                 candidate_path = self._write_srt(
-                    asr_candidate_srt_path(media_path, position, preset.name, output_dir=self.output_dir),
+                    asr_candidate_srt_path(media_path, position, preset.name, output_dir=layout.run_dir),
                     segments,
                     translated=False,
                     role="asr_candidate",
@@ -556,101 +566,203 @@ class TaskService:
                     source_path=media_path,
                     callbacks=callbacks,
                 )
-                artifact_paths.append(str(candidate_path))
+                # The candidate SRT is the boundary artifact. Parse it exactly once,
+                # then keep the resulting JSON document in memory for DeepSeek.
+                parsed_segments = self.subtitle.parse_srt(candidate_path, language)
+                document = document_from_segments(parsed_segments)
+                candidate_json_path = self._write_text_artifact(
+                    candidate_path.with_suffix(".json"),
+                    document_json(document),
+                    role="asr_candidate_json",
+                    selected_model=f"{track_id}:{preset.name}",
+                    source_path=media_path,
+                    callbacks=callbacks,
+                )
+                artifacts.append(
+                    {
+                        "track_id": track_id,
+                        "srt": str(candidate_path),
+                        "json": str(candidate_json_path),
+                    }
+                )
                 tracks.append(
-                    ASRTrack(
+                    AdvancedInputTrack(
+                        track_id=track_id,
                         preset=preset.name,
                         provider=preset.provider,
                         model=preset.model_name,
-                        segments=tuple(segments),
-                        config_identity={
-                            "request": copy.deepcopy(override),
-                            "provider_metadata": copy.deepcopy(transcript.metadata),
-                            "implementation": "ASRService.transcribe_transcript/v1",
-                        },
                         language=language,
-                        track_id=track_id,
+                        document=document,
                     )
                 )
             except TranslationInterrupted:
                 raise
             except Exception as exc:
-                warnings.append(f"ASR 候选 {track_id} 失败：{type(exc).__name__}")
-                tracks.append(
-                    ASRTrack(
-                        preset=preset.name,
-                        provider=preset.provider,
-                        model=preset.model_name,
-                        segments=(),
-                        config_identity={"request": copy.deepcopy(override)},
-                        language=str(override.get("language") or "auto"),
-                        error=type(exc).__name__,
-                        track_id=track_id,
-                    )
-                )
+                detail = str(exc).strip().replace("\n", " ")[:240]
+                suffix = f"：{detail}" if detail else ""
+                raise RuntimeError(
+                    f"进阶模式 ASR 轨 {position}/3（{track_id}:{preset.name}）失败："
+                    f"{type(exc).__name__}{suffix}"
+                ) from exc
             finally:
                 try:
                     self.asr.release_provider(override)
                 except Exception as exc:
-                    warnings.append(f"ASR 候选 {track_id} 资源释放失败：{type(exc).__name__}")
+                    logger.warning(
+                        "ASR 轨 %s 资源释放失败：%s",
+                        track_id,
+                        type(exc).__name__,
+                    )
+
+        if len(tracks) != 3:
+            raise RuntimeError(f"进阶模式要求三份完整 ASR 结果，实际得到 {len(tracks)} 份")
+        requested_language = str(
+            (self.asr_config_override or {}).get("language")
+            or self._translation_config.get().get("asr", {}).get("language")
+            or "auto"
+        )
+        language = requested_language
+        if language.strip().lower() in {"", "auto", "unknown"}:
+            language = next(
+                (track.language for track in tracks if track.language not in {"", "auto", "unknown"}),
+                "auto",
+            )
+        self._selected_asr_identity = "advanced-json:" + ",".join(track.preset for track in tracks)
+        callbacks.on_progress(43, 100, "三轨 ASR 与 JSON 准备完成")
+        return tracks, language, artifacts
+
+    def _run_advanced_from_audio(
+        self,
+        audio_path: Path,
+        media_path: Path,
+        input_type: str,
+        glossary: dict[str, str] | None,
+        callbacks: TaskCallbacks,
+        started: float,
+    ) -> TaskResult:
+        if self.advanced_pipeline is None:
+            raise RuntimeError("进阶 JSON 管线未初始化")
+        tracks, language, candidate_artifacts = self._run_advanced_asr(
+            audio_path,
+            media_path,
+            callbacks,
+        )
 
         self._pause_gate(callbacks)
-        callbacks.on_stage(TaskStage.ASR_RECONCILING, "正在校验并融合 ASR 候选")
-        callbacks.on_progress(43, 0, "正在计算音频内容指纹")
-        fingerprint = content_sha256(audio_path)
-        requested_language = str((self.asr_config_override or {}).get("language") or self._translation_config.get().get("asr", {}).get("language") or "auto")
-        consensus_language = requested_language
-        if consensus_language.strip().lower() in {"", "auto", "unknown"}:
-            primary_track = next((track for track in tracks if track.track_id == "primary"), None)
-            consensus_language = str(
-                getattr(primary_track, "language", None)
-                or next((track.language for track in tracks if track.language not in {"", "auto", "unknown"}), "auto")
-            )
-
-        def report_consensus(completed: int, count: int) -> None:
-            pct = 100 if count == 0 else round(completed * 100 / count)
-            callbacks.on_progress(
-                round(43 + 4 * pct / 100),
-                pct,
-                f"ASR 全片校正：{completed}/{count} 次请求",
-            )
-
-        result = self.asr_consensus.consensus(
+        callbacks.on_stage(TaskStage.ASR_RECONCILING, "正在进行整片 DeepSeek 校正")
+        callbacks.on_progress(47, 0, "正在提交三份完整 ASR JSON")
+        corrected = self.advanced_pipeline.correct(
             tracks,
-            anchor_id="primary",
-            language=consensus_language,
-            media_fingerprint=fingerprint,
-            check_interrupt=lambda: self._pause_gate(callbacks),
-            progress_callback=report_consensus,
+            language=language,
             content_profile=self.content_profile,
+            glossary=glossary,
+            check_interrupt=lambda: self._pause_gate(callbacks),
         )
-        selected_track_id = str(result.summary.get("anchor_track_id") or "")
-        selected_track = next((track for track in tracks if track.track_id == selected_track_id), None)
-        language = str(getattr(selected_track, "language", None) or requested_language)
-        schema = str(self._translation_config.get().get("asr_consensus", {}).get("schema_version") or "asr-consensus-v2")
-        selected_preset = str(getattr(selected_track, "preset", None) or "unknown")
-        self._selected_asr_identity = f"{schema}:{selected_preset}"
-        segments = [
-            SubtitleSegment(
-                index=index,
-                start=item.start,
-                end=item.end,
-                text=item.text,
-                language=language,
-            )
-            for index, item in enumerate(result.segments, start=1)
-        ]
-        summary = copy.deepcopy(result.summary)
-        summary.update(
-            {
-                "schema": schema,
-                "media_fingerprint": fingerprint,
-                "candidate_artifacts": artifact_paths,
-                "selected_preset": selected_preset,
-            }
+        layout = self._layout_for(media_path, callbacks)
+        original_path = original_srt_path(media_path, language, output_dir=layout.run_dir)
+        corrected_json_path = self._write_text_artifact(
+            original_path.with_name(f"{media_path.stem}_corrected.json"),
+            corrected.json_text,
+            role="advanced_corrected_json",
+            selected_model=corrected.model,
+            source_path=media_path,
+            callbacks=callbacks,
         )
-        callbacks.on_progress(47, 100, f"ASR 共识完成：保留 {len(segments)} 条字幕")
-        return segments, language, [*warnings, *result.warnings], summary
+        callbacks.on_stage(TaskStage.WRITING_ORIGINAL, "正在写入校正后的原文字幕")
+        original_path = self._write_srt(
+            original_path,
+            list(corrected.segments),
+            translated=False,
+            role="advanced_corrected_srt",
+            selected_model=corrected.model,
+            source_path=media_path,
+            callbacks=callbacks,
+        )
+        callbacks.on_progress(55, 100, f"整片校正完成：{len(corrected.segments)} 条字幕")
+
+        self._pause_gate(callbacks)
+        callbacks.on_stage(TaskStage.TRANSLATING, "正在进行整片 DeepSeek 翻译")
+        callbacks.on_progress(60, 0, "正在提交完整校正 JSON")
+        translated = self.advanced_pipeline.translate(
+            corrected.document,
+            content_profile=self.content_profile,
+            glossary=glossary,
+            target_language=self.target_language,
+            source_stage="corrected",
+            check_interrupt=lambda: self._pause_gate(callbacks),
+        )
+        self._selected_translation_identity = translated.model or corrected.model
+        target_path = self._final_output_target(media_path, input_type)
+        staging_path = layout.run_dir / target_path.name
+        translated_json_path = self._write_text_artifact(
+            staging_path.with_name(f"{media_path.stem}_translated_{self.target_language}.json"),
+            translated.json_text,
+            role="advanced_translated_json",
+            selected_model=translated.model,
+            source_path=media_path,
+            callbacks=callbacks,
+        )
+        callbacks.on_stage(TaskStage.WRITING_TRANSLATED, "正在写入最终中文字幕")
+        staging_path = self._write_srt(
+            staging_path,
+            list(translated.segments),
+            translated=False,
+            role="translation",
+            selected_model=translated.model,
+            source_path=media_path,
+            callbacks=callbacks,
+        )
+        output_path = self._publish_translation(
+            staging_path,
+            media_path,
+            input_type,
+            callbacks,
+        )
+        callbacks.on_stage(TaskStage.FINISHED, "任务完成")
+        callbacks.on_progress(
+            100,
+            100,
+            "任务完成",
+            {"translated_count": len(translated.segments), "total_segments": len(translated.segments)},
+        )
+        pipeline_summary = {
+            "schema_version": self.advanced_pipeline.config.schema_version,
+            "completion_requests": 2,
+            "candidates": candidate_artifacts,
+            "correction": {
+                "provider": corrected.provider,
+                "model": corrected.model,
+                "finish_reason": corrected.finish_reason,
+                "json": str(corrected_json_path),
+                "srt": str(original_path),
+                "cue_count": len(corrected.segments),
+            },
+            "translation": {
+                "provider": translated.provider,
+                "model": translated.model,
+                "finish_reason": translated.finish_reason,
+                "json": str(translated_json_path),
+                "srt": str(output_path),
+                "cue_count": len(translated.segments),
+            },
+        }
+        return TaskResult(
+            original_srt=original_path,
+            chinese_srt=output_path,
+            language=language,
+            segment_count=len(translated.segments),
+            elapsed=time.monotonic() - started,
+            warnings=[],
+            processing_summary={
+                "workflow_mode": self.workflow_mode,
+                "advanced_pipeline": pipeline_summary,
+                "artifact_manifest": pipeline_summary,
+                "selected_asr_model": self._selected_asr_model(),
+                "selected_translation_model": self._selected_translation_model(),
+            },
+            selected_asr_model=self._selected_asr_model(),
+            selected_translation_model=self._selected_translation_model(),
+        )
 
     def run_video(
         self,
@@ -677,46 +789,47 @@ class TaskService:
     ) -> TaskResult:
         started = time.monotonic()
         self._pause_gate(callbacks)
+        self._prepare_output_layout(media_path, callbacks)
+        if self.workflow_mode == "advanced":
+            if not self._advanced_enabled() or self.advanced_pipeline is None:
+                raise RuntimeError("进阶 JSON 管线未启用")
+            # Validate the effective DeepSeek profile before spending time on three ASR runs.
+            self.advanced_pipeline.ensure_available()
+        elif self._translation_enabled():
+            if self.json_pipeline is None:
+                raise RuntimeError("整片 JSON 翻译管线未初始化")
+            self.json_pipeline.ensure_available()
         callbacks.on_stage(TaskStage.EXTRACTING_AUDIO, "正在准备音频")
         audio_path = self._prepare_audio(media_path, input_type, callbacks)
         try:
             self._pause_gate(callbacks)
-            consensus_summary: dict[str, Any] | None = None
-            if self._consensus_enabled():
-                segments, language, consensus_warnings, consensus_summary = self._run_asr_consensus(
+            if self.workflow_mode == "advanced":
+                return self._run_advanced_from_audio(
                     audio_path,
                     media_path,
+                    input_type,
+                    glossary,
                     callbacks,
+                    started,
                 )
-                pre_plan = SubtitlePlanningResult(
-                    segments=list(segments),
-                    warnings=consensus_warnings,
-                    summary={
-                        "enabled": False,
-                        "stage": "pre",
-                        "reason": "asr_consensus",
-                        "accepted": 0,
-                        "fallback_windows": 0,
-                    },
-                )
-            else:
-                callbacks.on_stage(TaskStage.TRANSCRIBING, "正在识别对白")
 
-                def report_asr_progress(pct: int, detail: str, extra: dict | None = None) -> None:
-                    self._pause_gate(callbacks)
-                    callbacks.on_progress(45, pct, detail, extra)
+            callbacks.on_stage(TaskStage.TRANSCRIBING, "正在识别对白")
 
-                segments = self.asr.transcribe(
-                    audio_path,
-                    report_asr_progress,
-                    asr_config_override=self.asr_config_override,
-                )
+            def report_asr_progress(pct: int, detail: str, extra: dict | None = None) -> None:
                 self._pause_gate(callbacks)
-                pre_plan = self._plan_subtitles("pre", segments, callbacks)
-                language = pre_plan.segments[0].language if pre_plan.segments else "auto"
-            segments = self._arrange_segments(pre_plan.segments)
+                callbacks.on_progress(45, pct, detail, extra)
+
+            segments = self.asr.transcribe(
+                audio_path,
+                report_asr_progress,
+                asr_config_override=self.asr_config_override,
+            )
+            self._pause_gate(callbacks)
+            language = segments[0].language if segments else "auto"
+            segments = self._arrange_segments(segments)
             language = segments[0].language if segments else language
-            original_path = original_srt_path(media_path, language, output_dir=self.output_dir)
+            layout = self._layout_for(media_path, callbacks)
+            original_path = original_srt_path(media_path, language, output_dir=layout.run_dir)
             callbacks.on_stage(TaskStage.WRITING_ORIGINAL, "正在写入原文字幕")
             original_path = self._write_srt(
                 original_path,
@@ -727,7 +840,7 @@ class TaskService:
                 source_path=media_path,
                 callbacks=callbacks,
             )
-            result = self._translate_and_write(
+            result = self._translate_basic_document(
                 segments,
                 media_path,
                 input_type,
@@ -736,9 +849,6 @@ class TaskService:
                 callbacks,
                 started,
                 original_path,
-                planning_warnings=pre_plan.warnings,
-                planning_summary={"pre": pre_plan.summary},
-                asr_consensus_summary=consensus_summary,
             )
             return result
         finally:
@@ -752,16 +862,17 @@ class TaskService:
         glossary: dict[str, str] | None,
         callbacks: TaskCallbacks,
     ) -> TaskResult:
+        if self.workflow_mode == "advanced":
+            raise ValueError("进阶模式要求视频或音频输入，以生成三份完整 ASR JSON")
         started = time.monotonic()
+        layout = self._prepare_output_layout(subtitle_path, callbacks)
         self._pause_gate(callbacks)
         callbacks.on_stage(TaskStage.POST_PROCESSING, "正在解析并整理字幕文件")
         segments = self.subtitle.parse_srt(subtitle_path, source_lang)
         original_count = len(segments)
-        pre_plan = self._plan_subtitles("pre", segments, callbacks)
-        segments = self._arrange_segments(pre_plan.segments)
+        segments = self._arrange_segments(segments)
         language = segments[0].language if segments else source_lang or "auto"
-        output_base = Path(self.output_dir) if self.output_dir else subtitle_path.parent
-        cleaned_path = output_base / f"{normalize_subtitle_stem(subtitle_path.stem)}{language_suffix(language)}.srt"
+        cleaned_path = layout.run_dir / f"{normalize_subtitle_stem(subtitle_path.stem)}{language_suffix(language)}.srt"
         callbacks.on_stage(TaskStage.WRITING_ORIGINAL, "正在写入整理后的原文字幕")
         cleaned_path = self._write_srt(
             cleaned_path,
@@ -779,7 +890,7 @@ class TaskService:
             {"total_segments": len(segments)},
         )
         self._pause_gate(callbacks)
-        return self._translate_and_write(
+        return self._translate_basic_document(
             segments,
             subtitle_path,
             "subtitle",
@@ -788,11 +899,9 @@ class TaskService:
             callbacks,
             started,
             cleaned_path,
-            planning_warnings=pre_plan.warnings,
-            planning_summary={"pre": pre_plan.summary},
         )
 
-    def _translate_and_write(
+    def _translate_basic_document(
         self,
         segments: list[SubtitleSegment],
         source_path: Path,
@@ -801,20 +910,32 @@ class TaskService:
         glossary: dict[str, str] | None,
         callbacks: TaskCallbacks,
         started: float,
-        original_path: Path | None,
-        planning_warnings: list[str] | None = None,
-        planning_summary: dict[str, Any] | None = None,
-        asr_consensus_summary: dict[str, Any] | None = None,
+        original_path: Path,
     ) -> TaskResult:
-        warnings = list(dict.fromkeys(planning_warnings or []))
-        summary = copy.deepcopy(planning_summary or {})
         selected_asr_model = self._selected_asr_model() if input_type in {"video", "audio"} else None
-        selected_translation_model = self._selected_translation_model()
+        source_document = document_from_segments(segments)
+        original_json_path = self._write_text_artifact(
+            original_path.with_suffix(".json"),
+            document_json(source_document),
+            role="basic_source_json",
+            selected_model=selected_asr_model,
+            source_path=source_path,
+            callbacks=callbacks,
+        )
+        pipeline_summary: dict[str, Any] = {
+            "mode": "basic",
+            "schema_version": source_document["schema_version"],
+            "completion_requests": 0,
+            "source": {
+                "json": str(original_json_path),
+                "srt": str(original_path),
+                "cue_count": len(segments),
+            },
+        }
         self._pause_gate(callbacks)
         if callbacks.should_stop():
             raise TranslationInterrupted("任务已取消")
         if not self._translation_enabled():
-            # 关闭翻译时仍保留识别/整理后的原文字幕作为任务输出，避免误写空译文文件。
             callbacks.on_stage(TaskStage.FINISHED, "任务完成，已跳过翻译")
             callbacks.on_progress(
                 100,
@@ -824,74 +945,94 @@ class TaskService:
             )
             return TaskResult(
                 original_srt=original_path,
-                chinese_srt=original_path or source_path,
+                chinese_srt=original_path,
                 language=source_lang,
                 segment_count=len(segments),
                 elapsed=time.monotonic() - started,
-                warnings=warnings,
+                warnings=[],
                 processing_summary={
                     "workflow_mode": self.workflow_mode,
-                    "subtitle_planning": summary,
-                    **({"asr_consensus": copy.deepcopy(asr_consensus_summary)} if asr_consensus_summary is not None else {}),
+                    "json_pipeline": pipeline_summary,
+                    "artifact_manifest": pipeline_summary,
                     "selected_asr_model": selected_asr_model,
-                    "selected_translation_model": selected_translation_model,
+                    "selected_translation_model": None,
                 },
                 selected_asr_model=selected_asr_model,
-                selected_translation_model=selected_translation_model,
+                selected_translation_model=None,
             )
-        callbacks.on_stage(TaskStage.TRANSLATING, "正在翻译字幕")
-        callbacks.on_progress(50, 0, "准备翻译", {"total_segments": len(segments)})
-        translations = self.translation.translate(
-            source_path,
-            segments,
-            source_lang,
-            glossary,
-            callbacks,
-        )
-        if len(translations) != len(segments):
-            raise RuntimeError("中文字幕条数与原字幕条数不一致")
-        selected_translation_model = self._selected_translation_model()
-        apply_translations(segments, translations)
-        post_plan = self._plan_subtitles("post", segments, callbacks)
-        segments = post_plan.segments
-        self._pause_gate(callbacks)
-        warnings = list(dict.fromkeys([*warnings, *post_plan.warnings]))
-        summary["post"] = post_plan.summary
-        callbacks.on_stage(TaskStage.WRITING_TRANSLATED, "正在写入中文字幕")
-        output_path = chinese_srt_path(
-            source_path,
-            input_type,
-            output_dir=self.output_dir,
+        if self.json_pipeline is None:
+            raise RuntimeError("整片 JSON 翻译管线未初始化")
+        callbacks.on_stage(TaskStage.TRANSLATING, "正在进行整片 DeepSeek 翻译")
+        callbacks.on_progress(50, 0, "正在提交完整字幕 JSON", {"total_segments": len(segments)})
+        translated = self.json_pipeline.translate(
+            source_document,
+            content_profile=self.content_profile,
+            glossary=glossary,
             target_language=self.target_language,
+            source_stage="basic",
+            check_interrupt=lambda: self._pause_gate(callbacks),
         )
-        output_path = self._write_srt(
-            output_path,
-            segments,
-            translated=True,
-            role="translation",
-            selected_model=self._selected_translation_model(),
+        self._selected_translation_identity = translated.model
+        self._pause_gate(callbacks)
+        layout = self._layout_for(source_path, callbacks)
+        target_path = self._final_output_target(source_path, input_type)
+        staging_path = layout.run_dir / target_path.name
+        translated_json_path = self._write_text_artifact(
+            staging_path.with_suffix(".json"),
+            translated.json_text,
+            role="basic_translated_json",
+            selected_model=translated.model,
             source_path=source_path,
             callbacks=callbacks,
         )
-        self.translation.checkpoints.clear(source_path)
+        callbacks.on_stage(TaskStage.WRITING_TRANSLATED, "正在写入中文字幕")
+        staging_path = self._write_srt(
+            staging_path,
+            list(translated.segments),
+            translated=False,
+            role="translation",
+            selected_model=translated.model,
+            source_path=source_path,
+            callbacks=callbacks,
+        )
+        output_path = self._publish_translation(
+            staging_path,
+            source_path,
+            input_type,
+            callbacks,
+        )
+        pipeline_summary["completion_requests"] = 1
+        pipeline_summary["translation"] = {
+            "provider": translated.provider,
+            "model": translated.model,
+            "finish_reason": translated.finish_reason,
+            "json": str(translated_json_path),
+            "srt": str(output_path),
+            "cue_count": len(translated.segments),
+        }
         callbacks.on_stage(TaskStage.FINISHED, "任务完成")
-        callbacks.on_progress(100, 100, "任务完成", {"translated_count": len(segments), "total_segments": len(segments)})
+        callbacks.on_progress(
+            100,
+            100,
+            "任务完成",
+            {"translated_count": len(translated.segments), "total_segments": len(translated.segments)},
+        )
         return TaskResult(
             original_srt=original_path,
             chinese_srt=output_path,
             language=source_lang,
-            segment_count=len(segments),
+            segment_count=len(translated.segments),
             elapsed=time.monotonic() - started,
-            warnings=warnings,
+            warnings=[],
             processing_summary={
                 "workflow_mode": self.workflow_mode,
-                "subtitle_planning": summary,
-                **({"asr_consensus": copy.deepcopy(asr_consensus_summary)} if asr_consensus_summary is not None else {}),
+                "json_pipeline": pipeline_summary,
+                "artifact_manifest": pipeline_summary,
                 "selected_asr_model": selected_asr_model,
-                "selected_translation_model": selected_translation_model,
+                "selected_translation_model": self._selected_translation_model(),
             },
             selected_asr_model=selected_asr_model,
-            selected_translation_model=selected_translation_model,
+            selected_translation_model=self._selected_translation_model(),
         )
 
 

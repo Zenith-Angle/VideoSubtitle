@@ -137,6 +137,7 @@ export function TaskCreator({
             key={workflowMode}
             className={resolveWorkflowMode(config, draft) === workflowMode ? "active" : ""}
             onClick={() => setDraft({ ...draft, workflowMode })}
+            disabled={workflowMode === "advanced" && draft.mode === "subtitle"}
             type="button"
           >
             {workflowMode === "basic" ? "基础" : "进阶"}
@@ -196,12 +197,12 @@ export function TaskCreator({
       <input ref={fileInputRef} className="visually-hidden" type="file" accept={acceptedFiles} multiple={draft.mode === "batch"} onChange={handleBrowserPick} />
       <div className="task-options">
         <label className="field">
-          <span>{resolvedSettings.workflowMode === "advanced" ? "主时间轴 ASR" : "ASR Preset"}</span>
+          <span>{resolvedSettings.workflowMode === "advanced" ? "三轨识别主配置" : "ASR Preset"}</span>
           <select
             value={resolvedSettings.asrPreset.value}
             disabled={draft.mode === "subtitle"}
             onChange={(event) => setDraft({ ...draft, asrPreset: event.target.value })}
-            aria-label={resolvedSettings.workflowMode === "advanced" ? "任务主时间轴 ASR" : "任务 ASR Preset"}
+            aria-label={resolvedSettings.workflowMode === "advanced" ? "任务三轨识别主配置" : "任务 ASR Preset"}
           >
             {asrPresets.map((preset) => <option key={preset.value} value={preset.value}>{preset.label}</option>)}
           </select>
@@ -218,13 +219,13 @@ export function TaskCreator({
         </label>
       </div>
       {desktop ? <label className="field">
-        <span>输出目录</span>
+        <span>临时文件位置</span>
         <div className="path-row">
-          <input value={draft.outputDir} onChange={(event) => setDraft({ ...draft, outputDir: event.target.value })} placeholder="留空则由后端自动推导" />
+          <input value={draft.outputDir} onChange={(event) => setDraft({ ...draft, outputDir: event.target.value })} placeholder="留空会在输入目录创建“字幕临时文件”" />
           <button className="icon-button" type="button" onClick={async () => {
             const path = await pickPath(true);
             if (path) setDraft({ ...draft, outputDir: path });
-          }} aria-label="选择输出目录">
+          }} aria-label="选择临时文件位置">
             <FolderOpen size={18} />
           </button>
         </div>

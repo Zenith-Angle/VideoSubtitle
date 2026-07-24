@@ -15,45 +15,23 @@ _PLANNING_DISABLED = {
     "predictive_completion": False,
 }
 
-_PLANNING_CONSERVATIVE_PRE = {
-    "enabled": True,
-    "preprocess_enabled": True,
-    "postprocess_enabled": False,
-    "predictive_completion": False,
-    "repair_threshold": 0.9,
-    "completion_threshold": 0.96,
-    "predictive_threshold": 1.0,
-    "max_expansion_ratio": 1.8,
-}
-
-_ASR_CONSENSUS = {
-    "basic": {"enabled": False},
+_JSON_PIPELINE = {
+    "basic": {
+        "mode": "basic",
+        "correction_enabled": False,
+    },
     "advanced": {
-        "enabled": True,
-        "candidates": [
+        "mode": "advanced",
+        "correction_enabled": True,
+        "tracks": [
             {"id": "primary", "preset": "$primary", "language": "requested"},
             {"id": "sensevoice-auto", "preset": "sensevoice-optimized", "language": "auto"},
             {"id": "large-v3-turbo", "preset": "large-v3-turbo", "language": "requested"},
         ],
-        "min_usable_tracks": 2,
-        "max_window_cues": 24,
-        "max_window_seconds": 60.0,
-        "scene_gap_seconds": 15.0,
-        "evidence_time_tolerance_seconds": 2.0,
-        "max_expansion_ratio": 1.8,
-        "request_scope": "full",
-        "full_max_tokens": 8192,
-        "full_timeout_seconds": 900.0,
-        "full_max_input_chars": 240000,
-        "full_thinking": "enabled",
-        "full_reasoning_effort": "max",
-        "schema_version": "asr-consensus-v3-delta",
-        "prompt_version": "asr-consensus-prompt-v8-full-context",
     },
 }
 
 _COMMON_TRANSLATION = {
-    "enabled": True,
     "batch_size": 24,
     "max_batch_chars": 0,
     "context_before": 0,
@@ -75,10 +53,10 @@ _WORKFLOW_TRANSLATION = {
         "segmentation_mode": "basic",
     },
     "advanced": {
-        **_COMMON_TRANSLATION,
-        "style": "faithful",
-        "segmentation_mode": "conservative",
-        "subtitle_planning": _PLANNING_CONSERVATIVE_PRE,
+        "primary_profile": DEEPSEEK_PROFILE_ID,
+        "translation_profile": DEEPSEEK_PROFILE_ID,
+        "fallback_chain": [],
+        "subtitle_planning": _PLANNING_DISABLED,
     },
 }
 
@@ -92,7 +70,7 @@ def workflow_config_patch(mode: object) -> dict[str, Any]:
     resolved = normalize_workflow_mode(mode)
     return {
         "workflow": {"mode": resolved},
-        "asr_consensus": copy.deepcopy(_ASR_CONSENSUS[resolved]),
+        "json_pipeline": copy.deepcopy(_JSON_PIPELINE[resolved]),
         "translation": copy.deepcopy(_WORKFLOW_TRANSLATION[resolved]),
         "llm": {
             "fallback_chain": [DEEPSEEK_PROFILE_ID],

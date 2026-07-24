@@ -75,6 +75,41 @@ def test_managed_task_progress_is_clamped() -> None:
     assert task.messages[-1]["type"] == "progress"
 
 
+def test_managed_task_stage_change_resets_stage_local_progress() -> None:
+    task = ManagedTask("id", file_path=Path(__file__), input_type=InputType.VIDEO)
+    task.on_progress(
+        15,
+        100,
+        "音频准备完成",
+        {"total_segments": 9, "translated_count": 4, "processed_seconds": 30, "duration_seconds": 30},
+    )
+
+    task.on_stage(TaskStage.TRANSCRIBING, "正在运行 ASR 候选 1/3")
+
+    assert task.progress.overall_progress == 15
+    assert task.progress.stage_progress == 0
+    assert task.progress.processed_seconds is None
+    assert task.progress.duration_seconds is None
+
+
+def test_failed_task_snapshot_replaces_stale_stage_detail_with_error() -> None:
+    task = ManagedTask("id", file_path=Path(__file__), input_type=InputType.VIDEO)
+    task.on_stage(TaskStage.ASR_RECONCILING, "正在计算音频内容指纹")
+    task.on_progress(43, 80, "正在计算音频内容指纹", {"processed_seconds": 10, "duration_seconds": 20})
+
+    task._set_status(TaskStatus.FAILED, TaskStage.FAILED)
+    task.on_error("没有健康的 ASR 轨可用于共识")
+    snapshot = task.snapshot()
+
+    assert snapshot["error"] == "没有健康的 ASR 轨可用于共识"
+    assert snapshot["message"] == "没有健康的 ASR 轨可用于共识"
+    assert snapshot["stage_detail"] == "没有健康的 ASR 轨可用于共识"
+    assert snapshot["progress"]["stage_detail"] == "没有健康的 ASR 轨可用于共识"
+    assert snapshot["stage_progress"] == 0
+    assert snapshot["processed_seconds"] is None
+    assert snapshot["duration_seconds"] is None
+
+
 def test_task_registry_marks_finished(monkeypatch, config_manager, tmp_path) -> None:
     output = tmp_path / "movie.srt"
 
@@ -206,13 +241,14 @@ def test_task_snapshot_contains_effective_options_and_frontend_fields(config_man
     assert {"id", "input_path", "overall_progress", "status"}.issubset(snapshot)
 
 
-def test_advanced_workflow_forces_frozen_translation_policy(monkeypatch, config_manager, tmp_path) -> None:
+def test_advanced_workflow_forces_two_pass_json_policy(monkeypatch, config_manager, tmp_path) -> None:
     captured: dict[str, object] = {}
     output = tmp_path / "movie.srt"
 
     def fake_run_subtitle(self, subtitle_path, source_lang, glossary, callbacks):
         captured["config"] = self._translation_config.get()
         captured["mode"] = self.workflow_mode
+        captured["json_pipeline"] = self.json_pipeline
         return TaskResult(None, output, "ja", 1, 0.01)
 
     monkeypatch.setattr("video_subtitle.services.task_service.TaskService.run_subtitle", fake_run_subtitle)
@@ -231,19 +267,38 @@ def test_advanced_workflow_forces_frozen_translation_policy(monkeypatch, config_
 
     cfg = captured["config"]
     assert captured["mode"] == "advanced"
-    assert cfg["translation"]["style"] == "faithful"
-    assert cfg["translation"]["batch_size"] == 24
-    assert cfg["translation"]["context_strategy"] == "off"
-    assert cfg["translation"]["subtitle_planning"]["enabled"] is True
-    assert cfg["translation"]["subtitle_planning"]["preprocess_enabled"] is True
+    assert captured["json_pipeline"] is not None
+    assert cfg["translation"]["subtitle_planning"]["enabled"] is False
+    assert cfg["translation"]["subtitle_planning"]["preprocess_enabled"] is False
     assert cfg["translation"]["subtitle_planning"]["postprocess_enabled"] is False
-    assert cfg["asr_consensus"]["enabled"] is True
+    assert cfg["json_pipeline"]["correction_enabled"] is True
+    assert cfg["json_pipeline"]["max_tokens"] == 262144
+    assert len(cfg["json_pipeline"]["tracks"]) == 3
     assert cfg["llm"]["fallback_chain"] == ["deepseek_flash"]
     assert cfg["llm"]["profiles"]["deepseek_flash"]["thinking"] == "enabled"
     assert cfg["llm"]["profiles"]["deepseek_flash"]["reasoning_effort"] == "max"
     assert cfg["content_profile"] == "jav"
     assert task.content_profile == "jav"
     assert task.translation_profile == "deepseek_flash"
+
+
+def test_advanced_workflow_preserves_configured_user_prompts(config_manager) -> None:
+    from video_subtitle.config.workflows import workflow_config_patch
+
+    config_manager.update(
+        {
+            "json_pipeline": {
+                "correction_prompt": "我的整片校正提示",
+                "translation_prompt": "我的 JAV 翻译提示",
+            }
+        }
+    )
+
+    service = TaskService(config_manager, workflow_config_patch("advanced"))
+
+    assert service.json_pipeline is not None
+    assert service.json_pipeline.config.correction_prompt == "我的整片校正提示"
+    assert service.json_pipeline.config.translation_prompt == "我的 JAV 翻译提示"
 
 
 def test_workflow_keeps_explicit_asr_preset_and_japanese(monkeypatch, config_manager, tmp_path) -> None:
@@ -286,215 +341,159 @@ def test_task_workflow_snapshot_does_not_change_with_global_config(config_manage
         task.thread.join(timeout=2)
 
 
-def test_run_subtitle_writes_cleaned_sidecar_before_translation(monkeypatch, config_manager, tmp_path) -> None:
+def test_basic_subtitle_splits_to_json_then_uses_one_whole_completion(
+    monkeypatch, config_manager, tmp_path
+) -> None:
+    from video_subtitle.domain.models import SubtitleSegment
+    from video_subtitle.services.advanced_pipeline_service import AdvancedStageResult, document_json
+
     source = tmp_path / "movie_JP.srt"
     source.write_text(
         "1\n00:00:00,000 --> 00:00:16,000\n第一句很长。第二句继续。第三句结束。\n",
         encoding="utf-8",
     )
     original_text = source.read_text(encoding="utf-8")
+    calls = []
 
-    captured = {}
+    class FakePipeline:
+        def translate(self, source_document, **kwargs):
+            calls.append((source_document, kwargs))
+            translated_document = {
+                "schema_version": "advanced-subtitle-v1",
+                "cues": [{"id": 1, "start_ms": 5000, "end_ms": 6500, "text": "整片译文"}],
+            }
+            return AdvancedStageResult(
+                translated_document,
+                (SubtitleSegment(1, 5.0, 6.5, "整片译文", "zh"),),
+                document_json(translated_document),
+                "deepseek",
+                "deepseek-v4-flash",
+                "stop",
+            )
 
-    def fake_translate(self, source_path, segments, source_lang, glossary, callbacks):
-        self.selected_model = "actual-provider-model"
-        captured["source_path"] = source_path
-        captured["count"] = len(segments)
-        captured["durations"] = [segment.end - segment.start for segment in segments]
-        return {segment.index: f"译文{segment.index}" for segment in segments}
+    def forbidden_constructor(*args, **kwargs):
+        raise AssertionError("基础整片 JSON 管线不得构造旧规划或分批翻译服务")
 
-    monkeypatch.setattr("video_subtitle.services.translation_service.TranslationService.translate", fake_translate)
-    service = TaskService(config_manager)
-    callbacks = DummyCallbacks()
-
-    result = service.run_subtitle(source, "ja", None, callbacks)
+    monkeypatch.setattr(
+        "video_subtitle.services.translation_service.TranslationService.__init__",
+        forbidden_constructor,
+    )
+    monkeypatch.setattr(
+        "video_subtitle.services.subtitle_planning_service.SubtitlePlanningService.__init__",
+        forbidden_constructor,
+    )
+    temp_parent = tmp_path / "selected-temp-location"
+    service = TaskService(config_manager, {"output_dir": str(temp_parent)})
+    service.json_pipeline = FakePipeline()
+    result = service.run_subtitle(source, "ja", None, DummyCallbacks())
 
     assert source.read_text(encoding="utf-8") == original_text
+    assert len(calls) == 1
+    assert len(calls[0][0]["cues"]) >= 2
+    assert calls[0][1]["source_stage"] == "basic"
     assert result.original_srt is not None
-    assert result.original_srt.exists()
-    assert result.original_srt != source
-    assert result.original_srt.name.startswith("movie_jp_deepseek-v4-flash")
+    assert result.original_srt.is_relative_to(temp_parent / "字幕临时文件")
+    assert result.original_srt.with_suffix(".json").exists()
+    translated_json = Path(result.processing_summary["json_pipeline"]["translation"]["json"])
+    assert translated_json.exists()
+    assert "字幕临时文件" in translated_json.parts
     assert result.chinese_srt == tmp_path / "movie.srt"
-    assert captured["source_path"] == source
-    assert captured["count"] == 3
-    assert all(duration <= 7.0 for duration in captured["durations"])
-    assert "译文1" in result.chinese_srt.read_text(encoding="utf-8")
-    assert result.selected_translation_model == "actual-provider-model"
+    assert not (tmp_path / ".movie.srt.videosubtitle.json").exists()
+    assert not list(tmp_path.glob("movie*.json"))
+    assert "整片译文" in result.chinese_srt.read_text(encoding="utf-8")
+    assert result.processing_summary["json_pipeline"]["completion_requests"] == 1
 
 
-def test_run_subtitle_skips_translation_when_disabled(monkeypatch, config_manager, tmp_path) -> None:
+def test_uploaded_subtitle_uses_managed_root_for_final_and_temp_artifacts(
+    config_manager, tmp_path
+) -> None:
+    from video_subtitle.domain.models import SubtitleSegment
+    from video_subtitle.services.advanced_pipeline_service import AdvancedStageResult, document_json
+
+    source = tmp_path / "upload-input" / "episode_JP.srt"
+    source.parent.mkdir()
+    source.write_text("1\n00:00:00,000 --> 00:00:01,000\nこんにちは\n", encoding="utf-8")
+    managed = tmp_path / "upload-output"
+
+    class FakePipeline:
+        def translate(self, source_document, **kwargs):
+            document = {
+                "schema_version": "advanced-subtitle-v1",
+                "cues": [{"id": 1, "start_ms": 0, "end_ms": 1000, "text": "你好"}],
+            }
+            return AdvancedStageResult(
+                document,
+                (SubtitleSegment(1, 0, 1, "你好", "zh"),),
+                document_json(document),
+                "deepseek",
+                "test-model",
+                "stop",
+            )
+
+    service = TaskService(
+        config_manager,
+        {"output_dir": str(managed), "upload_id": "upload-id"},
+    )
+    service.json_pipeline = FakePipeline()
+
+    result = service.run_subtitle(source, "ja", None, DummyCallbacks())
+
+    assert result.chinese_srt == managed / "episode.srt"
+    assert result.original_srt is not None
+    assert result.original_srt.is_relative_to(managed / "字幕临时文件")
+    assert not (source.parent / "episode.srt").exists()
+
+
+def test_basic_translation_disabled_needs_no_pipeline_or_key(monkeypatch, config_manager, tmp_path) -> None:
     config_manager.update({"translation": {"enabled": False}})
     source = tmp_path / "movie_JP.srt"
-    source.write_text(
-        "1\n00:00:00,000 --> 00:00:01,000\n第一句。\n",
-        encoding="utf-8",
-    )
+    source.write_text("1\n00:00:00,000 --> 00:00:01,000\n第一句。\n", encoding="utf-8")
 
-    def fail_translate(*args, **kwargs):
-        raise AssertionError("关闭翻译时不应调用翻译服务")
+    def forbidden_constructor(*args, **kwargs):
+        raise AssertionError("关闭翻译时不应构造远程 JSON 管线")
 
-    monkeypatch.setattr("video_subtitle.services.translation_service.TranslationService.translate", fail_translate)
+    monkeypatch.setattr("video_subtitle.services.task_service.JsonSubtitlePipelineService", forbidden_constructor)
     service = TaskService(config_manager)
-    callbacks = DummyCallbacks()
+    result = service.run_subtitle(source, "ja", None, DummyCallbacks())
 
-    result = service.run_subtitle(source, "ja", None, callbacks)
-
+    assert service.json_pipeline is None
     assert result.original_srt is not None
-    assert result.original_srt != source
-    assert result.original_srt.name.startswith("movie_jp_deepseek-v4-flash")
+    assert result.original_srt.with_suffix(".json").exists()
+    assert "字幕临时文件" in result.original_srt.parts
     assert result.chinese_srt == result.original_srt
-    assert result.original_srt.exists()
     assert not (tmp_path / "movie.srt").exists()
-    assert callbacks.stages[-1] == (TaskStage.FINISHED, "任务完成，已跳过翻译")
-    assert callbacks.progress[-1][3]["translated_count"] == 0
+    assert result.processing_summary["json_pipeline"]["completion_requests"] == 0
 
 
-def test_run_subtitle_honors_output_dir_without_overwriting_source(monkeypatch, config_manager, tmp_path) -> None:
-    source = tmp_path / "movie.srt"
-    source.write_text(
-        "1\n00:00:00,000 --> 00:00:01,000\nhello\n",
-        encoding="utf-8",
-    )
-    output_dir = tmp_path / "outputs"
-    monkeypatch.setattr(
-        "video_subtitle.services.translation_service.TranslationService.translate",
-        lambda self, source_path, segments, source_lang, glossary, callbacks: {1: "你好"},
-    )
-    result = TaskService(config_manager, {"output_dir": str(output_dir)}).run_subtitle(
-        source,
-        "en",
-        None,
-        DummyCallbacks(),
-    )
-
-    assert source.read_text(encoding="utf-8").endswith("hello\n")
-    assert result.original_srt == output_dir / "movie_eng.srt"
-    assert result.chinese_srt.parent == output_dir
-    assert result.chinese_srt != source
-    assert result.chinese_srt.exists()
-
-
-def test_run_subtitle_applies_pre_and_post_llm_planning(monkeypatch, config_manager, tmp_path) -> None:
-    from video_subtitle.domain.models import SubtitleSegment
-    from video_subtitle.services.subtitle_planning_service import SubtitlePlanningResult
-
-    config_manager.update(
-        {
-            "translation": {
-                "subtitle_planning": {
-                    "enabled": True,
-                    "preprocess_enabled": True,
-                    "postprocess_enabled": True,
-                }
-            }
-        }
-    )
-
-    source = tmp_path / "planned_JP.srt"
-    source.write_text(
-        "1\n00:00:00,000 --> 00:00:05,000\nこん\n\n"
-        "2\n00:00:05,020 --> 00:00:10,000\nにち\n\n"
-        "3\n00:00:10,020 --> 00:00:15,000\nはー\n",
-        encoding="utf-8",
-    )
-    stages: list[str] = []
-    translated_source: list[str] = []
-
-    def fake_plan(
-        self,
-        stage,
-        segments,
-        callbacks=None,
-        check_interrupt=None,
-        progress_callback=None,
-    ):
-        stages.append(stage)
-        if stage == "pre":
-            planned = [SubtitleSegment(1, 0.0, 2.0, "こんにちはー", "ja", source_ids=(1, 2, 3))]
-        else:
-            planned = [SubtitleSegment(1, 0.0, 2.0, segments[0].text, "ja", "你好啊。", (1, 2, 3))]
-        return SubtitlePlanningResult(
-            planned,
-            [f"{stage}-warning"],
-            {"provider": "fake", "accepted": 1, "fallback_windows": 0},
-        )
-
-    def fake_translate(self, source_path, segments, source_lang, glossary, callbacks):
-        translated_source.extend(item.text for item in segments)
-        return {item.index: "你好啊" for item in segments}
-
-    monkeypatch.setattr(
-        "video_subtitle.services.subtitle_planning_service.SubtitlePlanningService.plan",
-        fake_plan,
-    )
-    monkeypatch.setattr(
-        "video_subtitle.services.translation_service.TranslationService.translate",
-        fake_translate,
-    )
-
-    result = TaskService(config_manager).run_subtitle(source, "ja", None, DummyCallbacks())
-
-    assert stages == ["pre", "post"]
-    assert translated_source == ["こんにちはー"]
-    assert "你好啊。" in result.chinese_srt.read_text(encoding="utf-8")
-    assert result.warnings == ["pre-warning", "post-warning"]
-    assert result.processing_summary["subtitle_planning"]["pre"]["accepted"] == 1
-    assert result.processing_summary["subtitle_planning"]["post"]["accepted"] == 1
-
-
-def test_run_subtitle_uses_real_planner_contract_with_fake_completion(monkeypatch, config_manager, tmp_path) -> None:
+def test_basic_invalid_model_json_keeps_source_artifacts_only(config_manager, tmp_path) -> None:
     from video_subtitle.infra.completion_clients import CompletionResponse
+    from video_subtitle.services.advanced_pipeline_service import AdvancedPipelineService
 
-    config_manager.update(
-        {
-            "translation": {
-                "subtitle_planning": {
-                    "enabled": True,
-                    "preprocess_enabled": True,
-                    "postprocess_enabled": True,
-                }
-            }
-        }
-    )
-
-    source = tmp_path / "real-planner_JP.srt"
-    source.write_text(
-        "1\n00:00:00,000 --> 00:00:05,000\nこん\n\n"
-        "2\n00:00:05,020 --> 00:00:10,000\nにち\n\n"
-        "3\n00:00:10,020 --> 00:00:15,000\nはー\n",
-        encoding="utf-8",
-    )
-
-    class CompletionSequence:
+    class InvalidCompletion:
         name = "fake"
 
-        def __init__(self) -> None:
-            self.payloads = iter([
-                {"source_ids": [1, 2, 3], "layout_op": "merge", "original_text": "こん\nにち\nはー", "edits": [], "output_parts": ["こんにちはー"]},
-                {"source_ids": [1, 2, 3], "layout_op": "keep", "original_text": "你好あ", "edits": [{"kind": "repair", "start": 2, "end": 3, "replacement": "啊", "confidence": 0.99, "evidence_scope": "predictive", "evidence_source_ids": []}], "output_parts": ["你好啊"]},
-            ])
-
         def complete(self, prompt, **kwargs):
-            return CompletionResponse(json.dumps(next(self.payloads), ensure_ascii=False), "fake", "test-model")
+            return CompletionResponse("not json", "deepseek", "test-model", finish_reason="stop")
 
-    completion = CompletionSequence()
-    monkeypatch.setattr(
-        "video_subtitle.services.subtitle_planning_service.build_completion_client",
-        lambda config, warnings: completion,
-    )
-    monkeypatch.setattr(
-        "video_subtitle.services.translation_service.TranslationService.translate",
-        lambda self, source_path, segments, source_lang, glossary, callbacks: {item.index: "你好あ" for item in segments},
-    )
+    source = tmp_path / "failure_JP.srt"
+    source.write_text("1\n00:00:00,000 --> 00:00:01,000\nこんにちは\n", encoding="utf-8")
+    service = TaskService(config_manager)
+    service.json_pipeline = AdvancedPipelineService({}, None, InvalidCompletion())
 
-    result = TaskService(config_manager).run_subtitle(source, "ja", None, DummyCallbacks())
+    try:
+        service.run_subtitle(source, "ja", None, DummyCallbacks())
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("非法模型 JSON 必须使任务失败")
 
-    assert "你好啊" in result.chinese_srt.read_text(encoding="utf-8")
-    assert result.processing_summary["subtitle_planning"]["pre"]["accepted"] == 1
-    assert result.processing_summary["subtitle_planning"]["post"]["accepted"] == 1
+    assert list((tmp_path / "字幕临时文件").rglob("failure_jp*.json"))
+    assert list((tmp_path / "字幕临时文件").rglob("failure_jp*.srt"))
+    assert not (tmp_path / "failure.srt").exists()
+    assert not (tmp_path / "failure.json").exists()
 
 
-def test_run_audio_reuses_media_pipeline_and_writes_audio_srt(monkeypatch, config_manager, tmp_path) -> None:
+def test_run_audio_reuses_basic_whole_json_pipeline(monkeypatch, config_manager, tmp_path) -> None:
     source = tmp_path / "voice.mp3"
     source.write_bytes(b"demo")
     wav = tmp_path / "prepared.wav"
@@ -512,91 +511,192 @@ def test_run_audio_reuses_media_pipeline_and_writes_audio_srt(monkeypatch, confi
             SubtitleSegment(1, 0.0, 1.0, "hello", language="en")
         ],
     )
-    monkeypatch.setattr(
-        "video_subtitle.services.translation_service.TranslationService.translate",
-        lambda self, source_path, segments, source_lang, glossary, callbacks: {1: "你好"},
-    )
-
     service = TaskService(config_manager)
+    calls = []
+
+    class FakePipeline:
+        def ensure_available(self):
+            pass
+
+        def translate(self, source_document, **kwargs):
+            from video_subtitle.services.advanced_pipeline_service import AdvancedStageResult, document_json
+
+            calls.append(source_document)
+            translated_document = {
+                "schema_version": "advanced-subtitle-v1",
+                "cues": [{"id": 1, "start_ms": 0, "end_ms": 1000, "text": "你好"}],
+            }
+            return AdvancedStageResult(
+                translated_document,
+                (SubtitleSegment(1, 0, 1, "你好", "zh"),),
+                document_json(translated_document),
+                "deepseek",
+                "test-model",
+                "stop",
+            )
+
+    service.json_pipeline = FakePipeline()
     callbacks = DummyCallbacks()
 
     result = service.run_audio(source, None, callbacks)
 
-    assert result.original_srt == tmp_path / "voice_eng.srt"
+    assert result.original_srt.name == "voice_eng.srt"
+    assert "字幕临时文件" in result.original_srt.parts
     assert result.chinese_srt == tmp_path / "voice.srt"
+    assert len(calls) == 1
     assert "你好" in result.chinese_srt.read_text(encoding="utf-8")
     assert not wav.exists()
 
 
-def test_advanced_media_uses_consensus_before_translation(monkeypatch, config_manager, tmp_path) -> None:
+def test_advanced_media_uses_only_two_whole_json_completions(monkeypatch, config_manager, tmp_path) -> None:
     from video_subtitle.config.workflows import workflow_config_patch
     from video_subtitle.domain.models import SubtitleSegment
-    from video_subtitle.services.subtitle_planning_service import SubtitlePlanningResult
+    from video_subtitle.services.advanced_pipeline_service import (
+        AdvancedInputTrack,
+        AdvancedPipelineConfig,
+        AdvancedStageResult,
+        document_from_segments,
+        document_json,
+    )
 
     source = tmp_path / "movie.mp4"
     source.write_bytes(b"video")
     wav = tmp_path / "prepared.wav"
     wav.write_bytes(b"wav")
-    observed: dict[str, object] = {}
-    planning_stages: list[str] = []
+    observed: list[object] = []
 
     monkeypatch.setattr(
         "video_subtitle.services.audio_service.AudioService.extract_audio",
         lambda self, video_path, progress_callback=None, should_stop=None: wav,
     )
 
-    def fake_consensus(self, audio_path, media_path, callbacks):
-        observed["audio"] = audio_path
-        observed["media"] = media_path
-        self._selected_asr_identity = "asr-consensus-v2:sensevoice-optimized"
-        return (
-            [SubtitleSegment(1, 0.0, 1.0, "こんにちは", language="ja")],
-            "ja",
-            ["diagnostic warning"],
-            {"anchor_track_id": "primary", "candidate_artifacts": ["a.srt", "b.srt", "c.srt"]},
-        )
+    document = document_from_segments([SubtitleSegment(1, 0.0, 1.0, "こんにちは", language="ja")])
+    tracks = [
+        AdvancedInputTrack(f"track-{i}", f"preset-{i}", "local", f"model-{i}", "ja", document)
+        for i in range(1, 4)
+    ]
+
+    def fake_asr(self, audio_path, media_path, callbacks):
+        observed.append(("asr", audio_path, media_path))
+        self._selected_asr_identity = "advanced-json:one,two,three"
+        return tracks, "ja", [
+            {"track_id": track.track_id, "srt": f"{track.track_id}.srt", "json": f"{track.track_id}.json"}
+            for track in tracks
+        ]
 
     monkeypatch.setattr(
-        "video_subtitle.services.task_service.TaskService._run_asr_consensus",
-        fake_consensus,
+        "video_subtitle.services.task_service.TaskService._run_advanced_asr",
+        fake_asr,
     )
-    def fake_plan(self, stage, segments, callbacks):
-        planning_stages.append(stage)
-        if stage == "pre":
-            raise AssertionError("media consensus must not run the single-track pre-planner")
-        return SubtitlePlanningResult(list(segments), [], {"enabled": False, "stage": stage})
 
-    monkeypatch.setattr(
-        "video_subtitle.services.task_service.TaskService._plan_subtitles",
-        fake_plan,
-    )
-    monkeypatch.setattr(
-        "video_subtitle.services.translation_service.TranslationService.translate",
-        lambda self, source_path, segments, source_lang, glossary, callbacks: {1: "你好"},
-    )
+    class FakePipeline:
+        config = AdvancedPipelineConfig()
+
+        def ensure_available(self):
+            observed.append("available")
+
+        def correct(self, received_tracks, **kwargs):
+            observed.append(("correct", received_tracks, kwargs))
+            corrected_document = {
+                "schema_version": "advanced-subtitle-v1",
+                "cues": [{"id": 1, "start_ms": 0, "end_ms": 1200, "text": "校正原文"}],
+            }
+            return AdvancedStageResult(
+                corrected_document,
+                (SubtitleSegment(1, 0, 1.2, "校正原文", "ja"),),
+                document_json(corrected_document),
+                "deepseek",
+                "deepseek-v4-flash",
+                "stop",
+            )
+
+        def translate(self, corrected_document, **kwargs):
+            observed.append(("translate", corrected_document, kwargs))
+            translated_document = {
+                "schema_version": "advanced-subtitle-v1",
+                "cues": [{"id": 1, "start_ms": 0, "end_ms": 1200, "text": "完整译文"}],
+            }
+            return AdvancedStageResult(
+                translated_document,
+                (SubtitleSegment(1, 0, 1.2, "完整译文", "zh"),),
+                document_json(translated_document),
+                "deepseek",
+                "deepseek-v4-flash",
+                "stop",
+            )
 
     service = TaskService(config_manager, workflow_config_patch("advanced"))
+    pipeline = FakePipeline()
+    service.json_pipeline = pipeline
+    service.advanced_pipeline = pipeline
     result = service.run_video(source, None, DummyCallbacks())
 
-    assert observed == {"audio": wav, "media": source}
-    assert planning_stages == ["post"]
-    assert result.original_srt == tmp_path / "movie_jp.srt"
-    assert result.processing_summary["asr_consensus"]["anchor_track_id"] == "primary"
-    assert result.selected_asr_model == "asr-consensus-v2:sensevoice-optimized"
-    assert result.warnings == ["diagnostic warning"]
+    assert [entry[0] for entry in observed if isinstance(entry, tuple)] == ["asr", "correct", "translate"]
+    assert result.original_srt.name == "movie_jp.srt"
+    assert "字幕临时文件" in result.original_srt.parts
+    assert result.chinese_srt == tmp_path / "movie.srt"
+    assert not (tmp_path / "movie_corrected.json").exists()
+    assert not (tmp_path / "movie_translated_zh.json").exists()
+    assert "校正原文" in result.original_srt.read_text(encoding="utf-8")
+    assert "完整译文" in result.chinese_srt.read_text(encoding="utf-8")
+    assert result.processing_summary["advanced_pipeline"]["completion_requests"] == 2
+    assert result.selected_asr_model == "advanced-json:one,two,three"
+    assert result.selected_translation_model == "deepseek-v4-flash"
 
 
-def test_advanced_consensus_requests_use_requested_and_auto_language(config_manager) -> None:
+def test_advanced_asr_requests_use_requested_and_auto_language(config_manager) -> None:
     from video_subtitle.config.workflows import workflow_config_patch
 
     patch = workflow_config_patch("advanced")
     patch["asr"] = {"preset": "sensevoice-optimized", "language": "ja"}
     service = TaskService(config_manager, patch)
 
-    requests = service._asr_consensus_requests()
+    requests = service._advanced_asr_requests()
 
     assert [(track_id, item["preset"], item["language"]) for track_id, item in requests] == [
         ("primary", "sensevoice-optimized", "ja"),
         ("sensevoice-auto", "sensevoice-optimized", "auto"),
         ("large-v3-turbo", "large-v3-turbo", "ja"),
     ]
+
+
+def test_advanced_asr_writes_each_srt_then_parses_it_once_to_json(
+    monkeypatch, config_manager, tmp_path
+) -> None:
+    from video_subtitle.config.workflows import workflow_config_patch
+    from video_subtitle.infra.models import AsrSegment, AsrTranscript
+
+    media = tmp_path / "movie.mp4"
+    media.write_bytes(b"video")
+    audio = tmp_path / "audio.wav"
+    audio.write_bytes(b"wav")
+    service = TaskService(config_manager, workflow_config_patch("advanced"))
+    calls = {"transcribe": 0, "parse": 0}
+
+    def fake_transcribe(self, audio_path, progress_callback=None, asr_config_override=None):
+        calls["transcribe"] += 1
+        return AsrTranscript(
+            language="ja",
+            duration=1.0,
+            segments=[AsrSegment(0.0, 1.0, f"候选 {calls['transcribe']}")],
+            provider="fake",
+            model_name="fake-model",
+        )
+
+    original_parse = service.subtitle.parse_srt
+
+    def counted_parse(path, source_lang=None):
+        calls["parse"] += 1
+        return original_parse(path, source_lang)
+
+    monkeypatch.setattr(service.asr, "transcribe_transcript", fake_transcribe.__get__(service.asr))
+    monkeypatch.setattr(service.asr, "release_provider", lambda override=None: None)
+    monkeypatch.setattr(service.subtitle, "parse_srt", counted_parse)
+
+    tracks, language, artifacts = service._run_advanced_asr(audio, media, DummyCallbacks())
+
+    assert calls == {"transcribe": 3, "parse": 3}
+    assert language == "ja"
+    assert len(tracks) == 3
+    assert len(artifacts) == 3
+    assert all(Path(item["srt"]).exists() and Path(item["json"]).exists() for item in artifacts)

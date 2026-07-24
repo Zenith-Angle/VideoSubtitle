@@ -1,10 +1,3 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="VideoSubtitle">
-  <rect x="72" y="72" width="880" height="880" rx="220" fill="#142033"/>
-  <path fill="#F8FAFC" d="M316 208h392c67.4 0 122 54.6 122 122v292c0 67.4-54.6 122-122 122H596L496 838l-66-134H316c-67.4 0-122-54.6-122-122V330c0-67.4 54.6-122 122-122Z"/>
-  <path d="M304 350 610 432" fill="none" stroke="#26B8A6" stroke-width="54" stroke-linecap="round"/>
-  <path d="M304 476h306" fill="none" stroke="#64748B" stroke-width="54" stroke-linecap="round"/>
-  <path d="m304 602 306-82" fill="none" stroke="#2F6FEC" stroke-width="54" stroke-linecap="round"/>
-  <path d="M694 476h56" fill="none" stroke="#2F6FEC" stroke-width="54" stroke-linecap="round"/>
-  <circle cx="654" cy="476" r="56" fill="#2F6FEC"/>
-  <circle cx="654" cy="476" r="16" fill="#F8FAFC"/>
+  <image href="videosubtitle-icon.png" width="1024" height="1024" preserveAspectRatio="xMidYMid meet"/>
 </svg>

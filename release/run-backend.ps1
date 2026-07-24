@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSCommandPath
 $embedded = Join-Path $root "embedded-python"
 $backend = Join-Path $embedded "backend"

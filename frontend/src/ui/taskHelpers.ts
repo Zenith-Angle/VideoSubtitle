@@ -100,7 +100,7 @@ export function normalizeWorkflowMode(value?: string): WorkflowMode {
 }
 
 export function workflowModeLabel(value?: string): string {
-  return normalizeWorkflowMode(value) === "advanced" ? "进阶共识" : "基础";
+  return normalizeWorkflowMode(value) === "advanced" ? "进阶两阶段" : "基础";
 }
 
 export function resolveWorkflowMode(config: AppConfig, draft?: Pick<DraftTask, "workflowMode">): WorkflowMode {
@@ -118,7 +118,7 @@ export function resolveTaskSettings(config: AppConfig, draft: DraftTask): Resolv
   const configuredPreset = resolveAsrPreset(config);
   const asrPreset = asrPresets.find((item) => item.value === (draft.asrPreset?.trim() || configuredPreset.value)) ?? configuredPreset;
   return {
-    workflowMode: resolveWorkflowMode(config, draft),
+    workflowMode: draft.mode === "subtitle" ? "basic" : resolveWorkflowMode(config, draft),
     asrPreset,
     sourceLanguage: draft.sourceLanguage?.trim() || config.translation.source_language || config.asr.language || "auto",
   };
@@ -189,7 +189,7 @@ export function stageLabel(stage?: string) {
     pending: "准备中",
     extracting_audio: "提取音频",
     transcribing: "字幕识别",
-    asr_reconciling: "ASR 共识校对",
+    asr_reconciling: "整片 AI 校正",
     post_processing: "整理字幕",
     writing_original: "写入原文",
     translating: "字幕翻译",
@@ -215,7 +215,7 @@ export function taskStageDetail(task: TaskRecord, stageProgress: number, overall
     return `${stageProgress}% · 等待时间轴`;
   }
   if (task.stage === "asr_reconciling") {
-    return `${stageProgress}% · 多路证据校对`;
+    return `${stageProgress}% · 整片 AI 校正`;
   }
   if (task.stage === "batch" && task.message) {
     return task.message;
@@ -231,7 +231,7 @@ export function taskProgressCaption(task: TaskRecord, overallProgress: number) {
     return `翻译 ${task.translated_count ?? 0} / ${task.total_segments} 条`;
   }
   if (task.stage === "asr_reconciling") {
-    return `ASR 共识校对 ${task.stage_progress ?? overallProgress}%`;
+    return `整片 AI 校正 ${task.stage_progress ?? overallProgress}%`;
   }
   return `总进度 ${overallProgress}%`;
 }

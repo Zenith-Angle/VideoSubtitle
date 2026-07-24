@@ -14,6 +14,7 @@ VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv", ".wmv"}
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".m4s", ".aac", ".flac", ".ogg", ".opus", ".wma", ".aiff", ".aif"}
 SUBTITLE_EXTENSIONS = {".srt"}
 MEDIA_EXTENSIONS = VIDEO_EXTENSIONS | AUDIO_EXTENSIONS
+TEMP_TREE_NAME = "字幕临时文件"
 
 
 def atomic_write_text(path: Path, text: str) -> None:
@@ -117,14 +118,18 @@ def chinese_srt_path(
 def scan_inputs(directory: Path, known_model_tokens: Iterable[str] | None = None) -> list[Path]:
     known = tuple(known_model_tokens or ())
     files: list[Path] = []
-    for path in directory.rglob("*"):
-        if not path.is_file():
-            continue
-        if path.suffix.lower() in MEDIA_EXTENSIONS:
-            files.append(path)
-            continue
-        if path.suffix.lower() in SUBTITLE_EXTENSIONS and not _is_generated_subtitle(path, known):
-            files.append(path)
+    # The dedicated temporary tree is a retained workspace, not an input
+    # source. Prune it before descending so batch scans cannot re-ingest stale
+    # ASR candidates, JSON documents, or published sidecars.
+    for root, directories, names in os.walk(directory):
+        directories[:] = [name for name in directories if name != TEMP_TREE_NAME]
+        for name in names:
+            path = Path(root) / name
+            if path.suffix.lower() in MEDIA_EXTENSIONS:
+                files.append(path)
+                continue
+            if path.suffix.lower() in SUBTITLE_EXTENSIONS and not _is_generated_subtitle(path, known):
+                files.append(path)
     return sorted(files)
 
 

@@ -69,6 +69,37 @@ describe("backend client session", () => {
     expect(result.filename).toBe("movie translated.srt");
     expect(await result.blob.text()).toBe("subtitle");
   });
+
+  it("surfaces FastAPI detail instead of raw JSON", async () => {
+    setSessionToken("e".repeat(32));
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      jsonResponse({ detail: "创建任务失败：配置不可用" }, 400),
+    );
+
+    await expect(api.createTask({
+      input_path: "movie.mp4",
+      kind: "video",
+      workflow_mode: "advanced",
+      content_profile: "jav",
+      source_language: "ja",
+      target_language: "zh",
+      asr_preset: "sensevoice-optimized",
+      asr_engine: "sensevoice",
+      asr_model: "sensevoice",
+      translation_profile: "deepseek_flash",
+      fallback_chain: [],
+    })).rejects.toMatchObject({
+      message: "创建任务失败：配置不可用",
+      status: 400,
+    });
+  });
+
+  it("keeps plain-text API errors readable", async () => {
+    setSessionToken("e".repeat(32));
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("plain failure", { status: 500 }));
+
+    await expect(api.listTasks()).rejects.toThrow("plain failure");
+  });
 });
 
 describe("task response normalization", () => {

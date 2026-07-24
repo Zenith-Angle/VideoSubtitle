@@ -44,7 +44,7 @@ export function App() {
       <WindowTitleBar />
       <header className="topbar">
         <div className="topbar-brand">
-          <img className="topbar-brand-logo" src="/videosubtitle-logo.svg" alt="" />
+          <img className="topbar-brand-logo" src="/videosubtitle-icon.png" alt="" />
           <div className="topbar-brand-copy">
             <span className="eyebrow">VideoSubtitle</span>
             <h1>字幕生成与翻译工作台</h1>

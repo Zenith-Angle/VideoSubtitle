@@ -48,7 +48,7 @@ export function WindowTitleBar() {
           if (event.button === 0 && event.detail === 1) void window.startDragging();
         }}
       >
-        <span className="window-app-mark"><img src="/videosubtitle-logo.svg" alt="" /></span>
+        <span className="window-app-mark"><img src="/videosubtitle-icon.png" alt="" /></span>
         <span className="window-app-name">VideoSubtitle</span>
         <span className="window-app-context">字幕工作台</span>
       </div>

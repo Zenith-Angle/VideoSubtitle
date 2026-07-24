@@ -25,10 +25,11 @@ export function TaskList({
           const overallProgress = clampProgress(task.overall_progress ?? task.progress);
           const stageProgress = clampProgress(task.stage_progress ?? task.progress);
           const status = task.status as TaskStatus;
+          const detail = task.error || task.stage_detail || task.message || stageLabel(task.stage);
           return (
             <article className="task-row" key={task.id}>
               <div className="task-row-header">
-                <div><strong>{task.name || task.input_path || task.id}</strong><span>{task.stage_detail || task.message || stageLabel(task.stage)}</span></div>
+                <div><strong>{task.name || task.input_path || task.id}</strong><span>{detail}</span></div>
                 <span className={`workflow-badge ${task.workflow_mode === "advanced" ? "advanced" : "basic"}`}>{workflowModeLabel(task.workflow_mode)}</span>
                 <span className={`status ${status}`}>{statusLabel(task.status)}</span>
               </div>

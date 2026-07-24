@@ -158,6 +158,30 @@ async function authorizedFetch(path: string, init?: RequestInit, backendUrl = DE
   return response;
 }
 
+async function responseErrorMessage(response: Response, fallback: string): Promise<string> {
+  const text = await response.text().catch(() => "");
+  if (!text) {
+    return fallback;
+  }
+  try {
+    const payload = JSON.parse(text) as { detail?: unknown };
+    if (typeof payload.detail === "string" && payload.detail.trim()) {
+      return payload.detail;
+    }
+    if (Array.isArray(payload.detail)) {
+      const messages = payload.detail
+        .map((item) => (typeof item === "object" && item !== null && "msg" in item ? String(item.msg) : ""))
+        .filter(Boolean);
+      if (messages.length) {
+        return messages.join("；");
+      }
+    }
+  } catch {
+    // Non-JSON errors are already suitable for display.
+  }
+  return text;
+}
+
 async function request<T>(path: string, init?: RequestInit, backendUrl = DEFAULT_BACKEND_URL): Promise<T> {
   const response = await authorizedFetch(path, {
     ...init,
@@ -165,8 +189,7 @@ async function request<T>(path: string, init?: RequestInit, backendUrl = DEFAULT
   }, backendUrl);
 
   if (!response.ok) {
-    const text = await response.text().catch(() => "");
-    throw new ApiError(text || `请求失败: ${response.status}`, response.status);
+    throw new ApiError(await responseErrorMessage(response, `请求失败: ${response.status}`), response.status);
   }
 
   if (response.status === 204) {
@@ -215,8 +238,7 @@ export const api = {
       body: file,
     }, backendUrl);
     if (!response.ok) {
-      const text = await response.text().catch(() => "");
-      throw new ApiError(text || `上传失败: ${response.status}`, response.status);
+      throw new ApiError(await responseErrorMessage(response, `上传失败: ${response.status}`), response.status);
     }
     return (await response.json()) as UploadRecord;
   },
@@ -227,8 +249,7 @@ export const api = {
       backendUrl,
     );
     if (!response.ok) {
-      const text = await response.text().catch(() => "");
-      throw new ApiError(text || `下载失败: ${response.status}`, response.status);
+      throw new ApiError(await responseErrorMessage(response, `下载失败: ${response.status}`), response.status);
     }
     return {
       blob: await response.blob(),

@@ -20,6 +20,30 @@ describe("TaskList workflow badge", () => {
     );
 
     expect(screen.getAllByText("基础").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("进阶共识").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("进阶两阶段").length).toBeGreaterThan(0);
+  });
+
+  it("shows the task error instead of stale stage detail", () => {
+    render(
+      <TaskList
+        tasks={[{
+          id: "failed-task",
+          name: "失败任务",
+          status: "failed",
+          stage: "failed",
+          stage_detail: "正在计算音频内容指纹",
+          message: "正在计算音频内容指纹",
+          error: "进阶模式 ASR 轨 2/3 失败",
+        }]}
+        onPause={vi.fn()}
+        onResume={vi.fn()}
+        onCancel={vi.fn()}
+        onDelete={vi.fn()}
+        onDownload={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("进阶模式 ASR 轨 2/3 失败")).toBeTruthy();
+    expect(screen.queryByText("正在计算音频内容指纹")).toBeNull();
   });
 });

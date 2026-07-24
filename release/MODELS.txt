@@ -1,4 +1,4 @@
-﻿VideoSubtitle release model policy
+VideoSubtitle release model policy
 
 - This build script does not copy, move, or download the models directory.
 - Default model directory: C:\CodeProgram\Python\VideoSubtitle\models

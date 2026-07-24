@@ -46,9 +46,10 @@ describe("TaskCreator workflow controls", () => {
 
     expect((screen.getByLabelText("任务识别语言") as HTMLSelectElement).value).toBe("auto");
     expect((screen.getByLabelText("任务 ASR Preset") as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "进阶" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("labels the selected preset as the advanced anchor timeline", () => {
+  it("labels the selected preset as the advanced three-track configuration", () => {
     const draft: DraftTask = {
       inputPath: "episode.mp4",
       outputDir: "",
@@ -65,7 +66,7 @@ describe("TaskCreator workflow controls", () => {
       />,
     );
 
-    expect(screen.getByLabelText("任务主时间轴 ASR")).toBeTruthy();
-    expect(screen.getByText("主时间轴 ASR")).toBeTruthy();
+    expect(screen.getByLabelText("任务三轨识别主配置")).toBeTruthy();
+    expect(screen.getByText("三轨识别主配置")).toBeTruthy();
   });
 });

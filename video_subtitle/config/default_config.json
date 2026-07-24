@@ -42,21 +42,22 @@
     "vad_filter": true,
     "beam_size": 5
   },
-  "asr_consensus": {
-    "enabled": false,
-    "candidates": [
+  "json_pipeline": {
+    "mode": "basic",
+    "correction_enabled": false,
+    "profile_id": "deepseek_flash",
+    "schema_version": "advanced-subtitle-v1",
+    "timeout_seconds": 900,
+    "max_tokens": 262144,
+    "thinking": "enabled",
+    "reasoning_effort": "max",
+    "correction_prompt": "",
+    "translation_prompt": "",
+    "tracks": [
       {"id": "primary", "preset": "$primary", "language": "requested"},
       {"id": "sensevoice-auto", "preset": "sensevoice-optimized", "language": "auto"},
       {"id": "large-v3-turbo", "preset": "large-v3-turbo", "language": "requested"}
-    ],
-    "min_usable_tracks": 2,
-    "max_window_cues": 24,
-    "max_window_seconds": 60.0,
-    "scene_gap_seconds": 15.0,
-    "evidence_time_tolerance_seconds": 2.0,
-    "max_expansion_ratio": 1.8,
-    "schema_version": "asr-consensus-v2",
-    "prompt_version": "asr-consensus-prompt-v7"
+    ]
   },
   "translation": {
     "enabled": true,
