@@ -84,7 +84,7 @@ export function App() {
 
       <div className="workspace">
         <aside className="left-rail">
-          <TaskCreator config={config} draft={draft} setDraft={setDraft} onCreate={actions.createTask} onCreateUploads={actions.createUploadedTasks} />
+          <TaskCreator config={config} draft={draft} setDraft={setDraft} onCreate={actions.createTask} />
           <ModelPanel models={models} />
         </aside>
         <section className="center-rail">

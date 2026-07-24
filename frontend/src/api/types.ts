@@ -35,13 +35,6 @@ export interface SubtitleTaskRequest {
   fallback_chain: string[];
 }
 
-export interface UploadRecord {
-  upload_id: string;
-  original_name: string;
-  size: number;
-  kind: Exclude<TaskKind, "batch">;
-}
-
 export interface TaskArtifact {
   kind: "original" | "translated";
   basename: string;
@@ -213,6 +206,25 @@ export interface GlobalConfigPatch {
   paths: AppConfig["paths"];
   asr: AppConfig["asr"];
   translation: Omit<AppConfig["translation"], "primary_profile" | "fallback_chain">;
+}
+
+export interface LocalPathBrowseRequest {
+  path?: string;
+}
+
+export interface LocalPathEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number | null;
+}
+
+export interface LocalPathBrowseResponse {
+  current_path: string;
+  parent_path: string | null;
+  roots: string[];
+  entries: LocalPathEntry[];
+  truncated?: boolean;
 }
 
 export interface ProgressEvent {

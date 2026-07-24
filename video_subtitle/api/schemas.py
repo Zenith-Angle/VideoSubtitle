@@ -33,6 +33,25 @@ class CreateTaskRequest(BaseModel):
             self.source_lang = self.source_language
 
 
+class LocalPathBrowseRequest(BaseModel):
+    path: str | None = None
+
+
+class LocalPathEntry(BaseModel):
+    name: str
+    path: str
+    is_dir: bool
+    size: int | None = None
+
+
+class LocalPathBrowseResponse(BaseModel):
+    current_path: str
+    parent_path: str | None = None
+    roots: list[str] = Field(default_factory=list)
+    entries: list[LocalPathEntry] = Field(default_factory=list)
+    truncated: bool = False
+
+
 class TaskResponse(BaseModel):
     task_id: str
     upload_id: str | None = None

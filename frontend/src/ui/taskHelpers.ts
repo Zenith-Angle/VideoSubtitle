@@ -124,12 +124,12 @@ export function resolveTaskSettings(config: AppConfig, draft: DraftTask): Resolv
   };
 }
 
-export function buildTaskPayload(config: AppConfig, draft: DraftTask, desktop: boolean): SubtitleTaskRequest {
+export function buildTaskPayload(config: AppConfig, draft: DraftTask): SubtitleTaskRequest {
   const settings = resolveTaskSettings(config, draft);
   const contentProfile: ContentProfile = draft.contentProfile === "jav" ? "jav" : "general";
   return {
-    input_path: desktop ? draft.inputPath.trim() : undefined,
-    output_dir: desktop ? draft.outputDir.trim() || undefined : undefined,
+    input_path: draft.inputPath.trim(),
+    output_dir: draft.outputDir.trim() || undefined,
     kind: draft.mode,
     workflow_mode: settings.workflowMode,
     content_profile: contentProfile,

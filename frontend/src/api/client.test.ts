@@ -42,22 +42,6 @@ describe("backend client session", () => {
     expect(headers["X-VideoSubtitle-Token"]).toBe("n".repeat(32));
   });
 
-  it("uploads the raw browser file with an encoded filename and no JSON content type", async () => {
-    setSessionToken("u".repeat(32));
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      jsonResponse({ upload_id: "upload-1", original_name: "示例 JP.srt", size: 4, kind: "subtitle" }),
-    );
-    const file = new File(["demo"], "示例 JP.srt", { type: "application/x-subrip" });
-
-    await api.uploadFile(file, "http://127.0.0.1:18923");
-
-    const init = fetchMock.mock.calls[0][1];
-    const headers = init?.headers as Record<string, string>;
-    expect(init?.body).toBe(file);
-    expect(headers["X-VideoSubtitle-Filename"]).toBe(encodeURIComponent(file.name));
-    expect(headers["Content-Type"]).toBeUndefined();
-  });
-
   it("downloads an artifact using the server attachment filename", async () => {
     setSessionToken("d".repeat(32));
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("subtitle", {
@@ -92,6 +76,25 @@ describe("backend client session", () => {
       message: "创建任务失败：配置不可用",
       status: 400,
     });
+  });
+
+  it("browses backend-local paths without sending file content", async () => {
+    setSessionToken("p".repeat(32));
+    const listing = {
+      current_path: "E:\\media",
+      parent_path: "E:\\",
+      roots: ["E:\\"],
+      entries: [{ name: "selected.mp4", path: "E:\\media\\selected.mp4", is_dir: false, size: 5 }],
+    };
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(jsonResponse(listing));
+
+    const result = await api.browseLocalPaths({ path: "E:\\media" });
+
+    expect(result).toEqual(listing);
+    expect(fetchMock.mock.calls[0][0]).toBe("http://127.0.0.1:18923/api/local-paths/browse");
+    const init = fetchMock.mock.calls[0][1];
+    expect(init?.method).toBe("POST");
+    expect(init?.body).toBe(JSON.stringify({ path: "E:\\media" }));
   });
 
   it("keeps plain-text API errors readable", async () => {

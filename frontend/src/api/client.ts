@@ -3,6 +3,8 @@ import type {
   GlobalConfigPatch,
   HealthResponse,
   LlmProfileTestResponse,
+  LocalPathBrowseRequest,
+  LocalPathBrowseResponse,
   LogEntry,
   ModelStatus,
   SubtitleTaskRequest,
@@ -10,7 +12,6 @@ import type {
   TranslationServiceMutation,
   TranslationServicesState,
   TranslationServiceTestRequest,
-  UploadRecord,
 } from "./types";
 
 const DEFAULT_BACKEND_URL = "http://127.0.0.1:18923";
@@ -242,16 +243,11 @@ export const api = {
       body: JSON.stringify(payload),
     }, backendUrl);
   },
-  async uploadFile(file: File, backendUrl?: string) {
-    const response = await authorizedFetch("/api/uploads", {
+  browseLocalPaths(payload: LocalPathBrowseRequest, backendUrl?: string) {
+    return request<LocalPathBrowseResponse>("/api/local-paths/browse", {
       method: "POST",
-      headers: { "X-VideoSubtitle-Filename": encodeURIComponent(file.name) },
-      body: file,
+      body: JSON.stringify(payload),
     }, backendUrl);
-    if (!response.ok) {
-      throw new ApiError(await responseErrorMessage(response, `上传失败: ${response.status}`), response.status);
-    }
-    return (await response.json()) as UploadRecord;
   },
   async downloadArtifact(taskId: string, kind: "original" | "translated", backendUrl?: string) {
     const response = await authorizedFetch(

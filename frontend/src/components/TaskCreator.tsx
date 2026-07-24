@@ -1,34 +1,38 @@
 import { FileText, FilePlus2, FolderOpen, Headphones, Loader2, Video, WandSparkles } from "lucide-react";
-import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from "react";
+import { useEffect, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { AppConfig, SubtitleTaskRequest } from "../api/types";
 import { asrPresets, buildTaskPayload, hasKnownFileExtension, inferTaskMode, languages, pickPath, resolveTaskSettings, resolveWorkflowMode, type DraftTask, type TaskMode } from "../ui/taskHelpers";
+import { LocalPathBrowser } from "./LocalPathBrowser";
 
 const desktop = isTauri();
-const acceptedFiles = ".mp4,.mkv,.mov,.avi,.webm,.flv,.wmv,.mp3,.wav,.m4a,.m4s,.aac,.flac,.ogg,.opus,.wma,.aiff,.aif,.srt";
 
 export function TaskCreator({
   config,
   draft,
   setDraft,
   onCreate,
-  onCreateUploads,
 }: {
   config: AppConfig;
   draft: DraftTask;
   setDraft: (draft: DraftTask) => void;
   onCreate: (payload: SubtitleTaskRequest) => Promise<void>;
-  onCreateUploads: (files: File[], payload: SubtitleTaskRequest) => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const [pathError, setPathError] = useState<string>();
+  const [browserPicker, setBrowserPicker] = useState<{
+    directory: boolean;
+    initialPath: string;
+    target: "input" | "output";
+  }>();
   const [dragActive, setDragActive] = useState(false);
   const [dropHint, setDropHint] = useState("拖入视频、音频或 SRT 字幕");
-  const [browserFiles, setBrowserFiles] = useState<File[]>([]);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const resolvedSettings = resolveTaskSettings(config, draft);
 
   function applyInputPath(path: string, forceInfer = true) {
+    setPathError(undefined);
     const nextPath = path.trim();
     if (!nextPath) {
       setDraft({ ...draft, inputPath: path });
@@ -38,6 +42,26 @@ export function TaskCreator({
     const nextMode = forceInfer || hasKnownFileExtension(nextPath) ? inferTaskMode(nextPath, draft.mode) : draft.mode;
     setDraft({ ...draft, inputPath: nextPath, mode: nextMode });
     setDropHint(nextMode === "subtitle" ? "已识别为字幕任务" : nextMode === "audio" ? "已识别为音频任务" : nextMode === "video" ? "已识别为视频任务" : "已识别为批量目录");
+  }
+
+  async function selectPath(target: "input" | "output", directory: boolean, initialPath: string) {
+    if (!desktop) {
+      setBrowserPicker({ directory, initialPath, target });
+      return;
+    }
+    setPicking(true);
+    setPathError(undefined);
+    try {
+      const selected = await pickPath(directory);
+      if (selected) {
+        if (target === "input") applyInputPath(selected, true);
+        else setDraft({ ...draft, outputDir: selected });
+      }
+    } catch (error) {
+      setPathError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPicking(false);
+    }
   }
 
   useEffect(() => {
@@ -86,40 +110,15 @@ export function TaskCreator({
     };
   }, [draft]);
 
-  function applyBrowserFiles(files: File[]) {
-    const selected = draft.mode === "batch" ? files : files.slice(0, 1);
-    if (!selected.length) return;
-    const nextMode = draft.mode === "batch" ? "batch" : inferTaskMode(selected[0].name, draft.mode);
-    setBrowserFiles(selected);
-    setDraft({ ...draft, inputPath: selected.map((file) => file.name).join("、"), mode: nextMode });
-    setDropHint(selected.length > 1 ? `已选择 ${selected.length} 个文件` : `已选择 ${selected[0].name}`);
-  }
-
-  function handleBrowserPick(event: ChangeEvent<HTMLInputElement>) {
-    applyBrowserFiles(Array.from(event.target.files ?? []));
-    event.target.value = "";
-  }
-
-  function handleBrowserDrop(event: DragEvent<HTMLDivElement>) {
-    event.preventDefault();
-    setDragActive(false);
-    const files = Array.from(event.dataTransfer.files);
-    if (!files.length) {
-      return;
-    }
-    if (!desktop) applyBrowserFiles(files);
-  }
-
   async function submit() {
-    if (!draft.inputPath.trim() && !browserFiles.length) {
+    if (!draft.inputPath.trim()) {
       return;
     }
 
     setBusy(true);
     try {
-      const payload: SubtitleTaskRequest = buildTaskPayload(config, draft, desktop);
-      if (desktop) await onCreate(payload);
-      else await onCreateUploads(browserFiles, payload);
+      const payload: SubtitleTaskRequest = buildTaskPayload(config, draft);
+      await onCreate(payload);
     } finally {
       setBusy(false);
     }
@@ -144,32 +143,30 @@ export function TaskCreator({
           </button>
         ))}
       </div>
-      <div
-        className={`drop-zone ${dragActive ? "active" : ""}`}
-        onDragEnter={(event) => {
-          event.preventDefault();
-          setDragActive(true);
-        }}
-        onDragOver={(event) => {
-          event.preventDefault();
-          setDragActive(true);
-        }}
-        onDragLeave={() => setDragActive(false)}
-        onDrop={handleBrowserDrop}
-      >
-        {draft.mode === "subtitle" ? <FileText size={20} /> : draft.mode === "audio" ? <Headphones size={20} /> : draft.mode === "video" ? <Video size={20} /> : <FolderOpen size={20} />}
-        <div>
-          <strong>{dropHint}</strong>
-          <span>{draft.inputPath ? draft.inputPath : "支持 mp4、mkv、mov、avi、mp3、wav、m4a、m4s、flac、srt；目录会作为批量任务处理"}</span>
-        </div>
-      </div>
+      {desktop ? <div
+          className={`drop-zone ${dragActive ? "active" : ""}`}
+          onDragEnter={(event) => {
+            event.preventDefault();
+            setDragActive(true);
+          }}
+          onDragOver={(event) => {
+            event.preventDefault();
+            setDragActive(true);
+          }}
+          onDragLeave={() => setDragActive(false)}
+        >
+          {draft.mode === "subtitle" ? <FileText size={20} /> : draft.mode === "audio" ? <Headphones size={20} /> : draft.mode === "video" ? <Video size={20} /> : <FolderOpen size={20} />}
+          <div>
+            <strong>{dropHint}</strong>
+            <span>{draft.inputPath ? draft.inputPath : "支持 mp4、mkv、mov、avi、mp3、wav、m4a、m4s、flac、srt；目录会作为批量任务处理"}</span>
+          </div>
+        </div> : null}
       <div className="segmented">
         {(["video", "audio", "subtitle", "batch"] as TaskMode[]).map((mode) => (
           <button
             key={mode}
             className={draft.mode === mode ? "active" : ""}
             onClick={() => {
-              setBrowserFiles([]);
               setDraft({ ...draft, inputPath: "", mode });
             }}
             type="button"
@@ -179,22 +176,19 @@ export function TaskCreator({
         ))}
       </div>
       <label className="field">
-        <span>{draft.mode === "batch" ? "输入目录" : "输入文件"}</span>
+        <span>{draft.mode === "batch" ? "本机目录路径" : "本机文件路径"}</span>
         <div className="path-row">
-          <input value={draft.inputPath} readOnly={!desktop} onChange={(event) => applyInputPath(event.target.value, false)} placeholder={desktop ? "选择、拖入或输入路径" : "选择或拖入本机文件"} />
-          <button className="icon-button" type="button" onClick={async () => {
-            if (!desktop) {
-              fileInputRef.current?.click();
-              return;
-            }
-            const path = await pickPath(draft.mode === "batch");
-            if (path) applyInputPath(path, true);
-          }} aria-label="选择输入路径">
-            {draft.mode === "batch" ? <FolderOpen size={18} /> : draft.mode === "audio" ? <Headphones size={18} /> : <Video size={18} />}
+          <input value={draft.inputPath} onChange={(event) => applyInputPath(event.target.value, false)} placeholder={draft.mode === "batch" ? "E:\\媒体目录" : "E:\\媒体\\video.mp4"} />
+          <button className="icon-button" type="button" disabled={picking} onClick={() => void selectPath(
+            "input",
+            draft.mode === "batch",
+            draft.inputPath,
+          )} aria-label={draft.mode === "batch" ? "选择本机目录" : "选择本机文件"} title={draft.mode === "batch" ? "选择本机目录" : "选择本机文件"}>
+            {picking ? <Loader2 size={18} className="spin" /> : draft.mode === "batch" ? <FolderOpen size={18} /> : draft.mode === "audio" ? <Headphones size={18} /> : <Video size={18} />}
           </button>
         </div>
+        {pathError ? <span className="field-error" role="alert">{pathError}</span> : null}
       </label>
-      <input ref={fileInputRef} className="visually-hidden" type="file" accept={acceptedFiles} multiple={draft.mode === "batch"} onChange={handleBrowserPick} />
       <div className="task-options">
         <label className="field">
           <span>{resolvedSettings.workflowMode === "advanced" ? "三轨识别主配置" : "ASR Preset"}</span>
@@ -218,22 +212,34 @@ export function TaskCreator({
           </select>
         </label>
       </div>
-      {desktop ? <label className="field">
+      <label className="field">
         <span>临时文件位置</span>
         <div className="path-row">
           <input value={draft.outputDir} onChange={(event) => setDraft({ ...draft, outputDir: event.target.value })} placeholder="留空会在输入目录创建“字幕临时文件”" />
-          <button className="icon-button" type="button" onClick={async () => {
-            const path = await pickPath(true);
-            if (path) setDraft({ ...draft, outputDir: path });
-          }} aria-label="选择临时文件位置">
-            <FolderOpen size={18} />
+          <button className="icon-button" type="button" disabled={picking} onClick={() => void selectPath(
+            "output",
+            true,
+            draft.outputDir,
+          )} aria-label="选择临时文件位置" title="选择临时文件位置">
+            {picking ? <Loader2 size={18} className="spin" /> : <FolderOpen size={18} />}
           </button>
         </div>
-      </label> : null}
-      <button className="primary-action" type="button" disabled={busy || (!draft.inputPath.trim() && !browserFiles.length)} onClick={submit}>
+      </label>
+      <button className="primary-action" type="button" disabled={busy || !draft.inputPath.trim()} onClick={submit}>
         {busy ? <Loader2 size={18} className="spin" /> : <WandSparkles size={18} />}
         创建任务
       </button>
+      {browserPicker ? <LocalPathBrowser
+        backendUrl={config.backend_url}
+        directory={browserPicker.directory}
+        initialPath={browserPicker.initialPath}
+        onClose={() => setBrowserPicker(undefined)}
+        onSelect={(path) => {
+          if (browserPicker.target === "input") applyInputPath(path, true);
+          else setDraft({ ...draft, outputDir: path });
+          setBrowserPicker(undefined);
+        }}
+      /> : null}
     </section>
   );
 }

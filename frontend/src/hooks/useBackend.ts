@@ -431,26 +431,6 @@ export function useBackend() {
           reportActionError(error);
         }
       },
-      async createUploadedTasks(files: File[], payload: SubtitleTaskRequest) {
-        try {
-          const createdTasks: TaskRecord[] = [];
-          for (const file of files) {
-            const uploaded = await api.uploadFile(file, configRef.current.backend_url);
-            const created = await api.createTask({
-              ...payload,
-              input_path: undefined,
-              output_dir: undefined,
-              upload_id: uploaded.upload_id,
-              kind: uploaded.kind,
-            }, configRef.current.backend_url);
-            createdTasks.push(normalizeTask(created));
-          }
-          setState((current) => ({ ...current, error: undefined, tasks: [...createdTasks.reverse(), ...current.tasks] }));
-        } catch (error) {
-          reportActionError(error);
-          throw error;
-        }
-      },
       async downloadArtifact(taskId: string, kind: "original" | "translated") {
         try {
           const { blob, filename } = await api.downloadArtifact(taskId, kind, configRef.current.backend_url);

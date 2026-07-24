@@ -40,7 +40,7 @@ describe("task workflow settings", () => {
       ...defaultConfig,
       workflow: { mode: "advanced" },
       translation: { ...defaultConfig.translation, source_language: "auto" },
-    }, { ...draft, asrPreset: "whisperx-silero-optimized", sourceLanguage: "ja" }, true);
+    }, { ...draft, asrPreset: "whisperx-silero-optimized", sourceLanguage: "ja" });
 
     expect(payload.workflow_mode).toBe("advanced");
     expect(payload.asr_preset).toBe("whisperx-silero-optimized");
@@ -50,7 +50,7 @@ describe("task workflow settings", () => {
   });
 
   it("sends JAV content profile when selected", () => {
-    const payload = buildTaskPayload(defaultConfig, { ...draft, contentProfile: "jav" }, true);
+    const payload = buildTaskPayload(defaultConfig, { ...draft, contentProfile: "jav" });
 
     expect(payload.content_profile).toBe("jav");
   });
@@ -59,7 +59,6 @@ describe("task workflow settings", () => {
     const payload = buildTaskPayload(
       defaultConfig,
       { ...draft, mode: "subtitle", workflowMode: "advanced" },
-      true,
     );
 
     expect(payload.workflow_mode).toBe("basic");

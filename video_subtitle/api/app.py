@@ -9,7 +9,7 @@ from fastapi.staticfiles import StaticFiles
 
 from video_subtitle import __version__
 from video_subtitle.api import deps
-from video_subtitle.api.routes import batch, config, health, logs, models, tasks
+from video_subtitle.api.routes import batch, config, health, local_files, logs, models, tasks
 from video_subtitle.api.security import DEFAULT_ALLOWED_ORIGINS, SessionSecurity, is_session_bootstrap_allowed, require_http_session, resolve_session_token
 from video_subtitle.config.manager import ConfigManager
 
@@ -69,6 +69,7 @@ def create_app(
         return {"token": security.token}
     app.include_router(health.router)
     app.include_router(tasks.router, prefix="/api")
+    app.include_router(local_files.router, prefix="/api")
     app.include_router(batch.router, prefix="/api")
     app.include_router(config.router, prefix="/api")
     app.include_router(models.router, prefix="/api")

@@ -32,6 +32,65 @@ def test_health_config_and_models(app) -> None:
     assert not any(item["key"] in {"large-v3", "medium", "small", "base", "tiny"} for item in models)
 
 
+def test_local_path_browser_lists_backend_files(app, tmp_path) -> None:
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    movie = media_dir / "movie.mp4"
+    movie.write_bytes(b"video")
+    (media_dir / "season").mkdir()
+    client = authenticated_client(app)
+
+    response = client.post(
+        "/api/local-paths/browse",
+        json={"path": str(media_dir)},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["current_path"] == str(media_dir.resolve())
+    assert payload["parent_path"] == str(tmp_path.resolve())
+    assert [(item["name"], item["is_dir"]) for item in payload["entries"]] == [
+        ("season", True),
+        ("movie.mp4", False),
+    ]
+    assert payload["entries"][1]["path"] == str(movie.resolve())
+
+
+def test_local_path_browser_uses_parent_for_file_initial_path(app, tmp_path) -> None:
+    movie = tmp_path / "movie.mp4"
+    movie.write_bytes(b"video")
+    client = authenticated_client(app)
+
+    response = client.post("/api/local-paths/browse", json={"path": str(movie)})
+
+    assert response.status_code == 200
+    assert response.json()["current_path"] == str(tmp_path.resolve())
+
+
+def test_local_path_browser_rejects_relative_paths(app) -> None:
+    client = authenticated_client(app)
+
+    response = client.post("/api/local-paths/browse", json={"path": "relative/media"})
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "本机路径必须是绝对路径"
+
+
+def test_local_path_browser_bounds_large_directory_listing(app, tmp_path) -> None:
+    media_dir = tmp_path / "many"
+    media_dir.mkdir()
+    for index in range(501):
+        (media_dir / f"clip-{index:03d}.mp4").touch()
+    client = authenticated_client(app)
+
+    response = client.post("/api/local-paths/browse", json={"path": str(media_dir)})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["truncated"] is True
+    assert len(payload["entries"]) == 500
+
+
 def test_browser_upload_preserves_safe_original_filename(app) -> None:
     import video_subtitle.api.routes.tasks as tasks_route
 
