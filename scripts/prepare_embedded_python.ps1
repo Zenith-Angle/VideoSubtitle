@@ -113,7 +113,8 @@ if (Test-Path `$pythonExe) {
     & "python" -m video_subtitle.main @args
 }
 "@
-Set-Content -LiteralPath (Join-Path $releasePath "run-backend.ps1") -Value $launcher -Encoding UTF8
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText((Join-Path $releasePath "run-backend.ps1"), $launcher, $utf8NoBom)
 
 $modelNote = @"
 VideoSubtitle release model policy
@@ -125,7 +126,7 @@ VideoSubtitle release model policy
 - User configuration file: release\config.json (auto-created on first run).
   If this file does not exist, the backend falls back to default settings.
 "@
-Set-Content -LiteralPath (Join-Path $releasePath "MODELS.txt") -Value $modelNote -Encoding UTF8
+[System.IO.File]::WriteAllText((Join-Path $releasePath "MODELS.txt"), $modelNote, $utf8NoBom)
 
 if (-not $SkipInstall) {
     & $pythonExeTarget -s -m ensurepip --upgrade
