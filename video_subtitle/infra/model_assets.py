@@ -12,7 +12,7 @@ from .errors import ModelAssetError
 from .models import ModelAssetStatus
 
 
-DEFAULT_MODEL_DIR = Path(r"C:\CodeProgram\Python\VideoSubtitle\models")
+DEFAULT_MODEL_DIR = Path("models")
 
 
 @dataclass(frozen=True)

@@ -93,7 +93,7 @@ $modelNote = @"
 VideoSubtitle release model policy
 
 - This build script does not copy, move, or download the models directory.
-- Default model directory: $projectRoot\models
+- Default model directory: release\models (relative to the application release root).
 - For a portable package, place a complete models directory under release\models,
   or configure an absolute model path in config.json.
 - User configuration file: release\config.json (auto-created on first run).

@@ -9,6 +9,7 @@ from typing import Any
 
 SENSITIVE_KEY = re.compile(r"(?i)(api[-_]?key|access[-_]?token|secret|password)")
 TOKEN_VALUE = re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")
+WINDOWS_ABSOLUTE_PATH = re.compile(r"(?i)(?<![A-Za-z0-9_])[A-Z]:\\")
 TEXT_SUFFIXES = {".json", ".toml", ".yaml", ".yml", ".env", ".txt", ".md", ".ps1", ".py", ".js", ".html"}
 FORBIDDEN_RUNTIME_PATHS = {
     "embedded-python/backend/cache",
@@ -57,6 +58,8 @@ def validate(root: Path) -> list[str]:
                 errors.append(f"invalid JSON artifact: {relative_display}")
         if TOKEN_VALUE.search(text):
             errors.append(f"token-like value: {relative_display}")
+        if WINDOWS_ABSOLUTE_PATH.search(text):
+            errors.append(f"absolute Windows path: {relative_display}")
     return sorted(set(errors))
 
 

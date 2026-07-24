@@ -71,6 +71,13 @@ def validate() -> list[str]:
         if required not in public_build:
             errors.append(f"Public package build is missing required gate: {required}")
 
+    model_notice = (ROOT / "release" / "MODELS.txt").read_text(encoding="utf-8")
+    model_assets = (ROOT / "video_subtitle" / "infra" / "model_assets.py").read_text(encoding="utf-8")
+    if re.search(r"(?i)(?<![A-Za-z0-9_])[A-Z]:\\", model_notice):
+        errors.append("Release model notice contains an absolute Windows path")
+    if 'DEFAULT_MODEL_DIR = Path("models")' not in model_assets:
+        errors.append("Default model directory must be runtime-relative")
+
     runtime_requirements = (ROOT / "requirements-runtime.txt").read_text(encoding="utf-8").lower()
     for package in ("fastapi", "uvicorn", "pydantic", "httpx", "faster-whisper"):
         if package not in runtime_requirements:

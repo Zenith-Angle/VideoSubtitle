@@ -37,3 +37,14 @@ def test_public_artifact_validator_accepts_redacted_defaults(tmp_path) -> None:
     (tmp_path / "settings.json").write_text(json.dumps({"api_key": "", "token": "********"}), encoding="utf-8")
 
     assert validate(tmp_path) == []
+
+
+def test_public_artifact_validator_rejects_absolute_windows_paths(tmp_path) -> None:
+    (tmp_path / "MODELS.txt").write_text(
+        "Default model directory: C:\\private\\models",
+        encoding="utf-8",
+    )
+
+    errors = validate(tmp_path)
+
+    assert errors == ["absolute Windows path: MODELS.txt"]
