@@ -62,7 +62,16 @@ def validate() -> list[str]:
     prepare = (ROOT / "scripts" / "prepare_embedded_python.ps1").read_text(encoding="utf-8")
     if "-LiteralPath (Join-Path $pythonHome \"*\")" in prepare:
         errors.append("Embedded Python copy still uses a non-expanding LiteralPath wildcard")
-    for required in ('Lib\\site-packages', '"Scripts"', "ensurepip --upgrade"):
+    for required in (
+        'Lib\\site-packages',
+        '"Scripts"',
+        '"python._pth"',
+        "$pythonZipName",
+        "$isolatedPaths",
+        "$BackendDir",
+        "import site",
+        "ensurepip --upgrade",
+    ):
         if required not in prepare:
             errors.append(f"Embedded Python preparation is missing clean-runtime gate: {required}")
     build = (ROOT / "scripts" / "build_release.ps1").read_text(encoding="utf-8")

@@ -90,6 +90,30 @@ foreach ($candidate in $generatedPythonPaths) {
 }
 New-Item -ItemType Directory -Force -Path (Join-Path $embeddedPath "Lib\site-packages") | Out-Null
 
+# Keep the portable interpreter independent from the current Windows user's
+# site-packages and environment variables. The backend path must be declared
+# here because Python ignores PYTHONPATH while an adjacent ._pth file is active.
+$pythonZip = Get-ChildItem -LiteralPath $embeddedPath -Filter "python*.zip" -File | Select-Object -First 1
+if (-not $pythonZip) {
+    throw "Embedded Python standard-library archive is missing: $embeddedPath"
+}
+$pythonZipName = $pythonZip.Name
+$isolatedPaths = @"
+$pythonZipName
+.
+DLLs
+Lib
+Lib\site-packages
+$BackendDir
+import site
+"@
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText(
+    (Join-Path $embeddedPath "python._pth"),
+    $isolatedPaths + "`n",
+    $utf8NoBom
+)
+
 if (-not (Test-Path $backendPath)) {
     New-Item -ItemType Directory -Force -Path $backendPath | Out-Null
 }
@@ -113,8 +137,7 @@ if (Test-Path `$pythonExe) {
     & "python" -m video_subtitle.main @args
 }
 "@
-$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-[System.IO.File]::WriteAllText((Join-Path $releasePath "run-backend.ps1"), $launcher, $utf8NoBom)
+[System.IO.File]::WriteAllText((Join-Path $releasePath "run-backend.ps1"), $launcher + "`n", $utf8NoBom)
 
 $modelNote = @"
 VideoSubtitle release model policy
@@ -126,7 +149,7 @@ VideoSubtitle release model policy
 - User configuration file: release\config.json (auto-created on first run).
   If this file does not exist, the backend falls back to default settings.
 "@
-[System.IO.File]::WriteAllText((Join-Path $releasePath "MODELS.txt"), $modelNote, $utf8NoBom)
+[System.IO.File]::WriteAllText((Join-Path $releasePath "MODELS.txt"), $modelNote + "`n", $utf8NoBom)
 
 if (-not $SkipInstall) {
     & $pythonExeTarget -s -m ensurepip --upgrade
