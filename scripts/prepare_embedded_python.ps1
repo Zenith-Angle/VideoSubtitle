@@ -93,13 +93,7 @@ New-Item -ItemType Directory -Force -Path (Join-Path $embeddedPath "Lib\site-pac
 # Keep the portable interpreter independent from the current Windows user's
 # site-packages and environment variables. The backend path must be declared
 # here because Python ignores PYTHONPATH while an adjacent ._pth file is active.
-$pythonZip = Get-ChildItem -LiteralPath $embeddedPath -Filter "python*.zip" -File | Select-Object -First 1
-if (-not $pythonZip) {
-    throw "Embedded Python standard-library archive is missing: $embeddedPath"
-}
-$pythonZipName = $pythonZip.Name
 $isolatedPaths = @"
-$pythonZipName
 .
 DLLs
 Lib

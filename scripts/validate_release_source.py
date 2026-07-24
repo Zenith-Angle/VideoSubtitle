@@ -66,7 +66,6 @@ def validate() -> list[str]:
         'Lib\\site-packages',
         '"Scripts"',
         '"python._pth"',
-        "$pythonZipName",
         "$isolatedPaths",
         "$BackendDir",
         "import site",
