@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class CreateTaskRequest(BaseModel):
@@ -105,3 +105,49 @@ class TestLLMRequest(BaseModel):
 
 class ConnectionTestRequest(BaseModel):
     acknowledge_cost: bool = False
+
+
+CredentialAction = Literal["keep", "replace", "clear"]
+
+
+class TranslationServiceUpsertRequest(BaseModel):
+    """Explicit credential semantics prevent masked UI values changing a key."""
+
+    profile: dict[str, Any]
+    api_key: str | None = None
+    credential_action: CredentialAction
+    make_primary: bool = False
+
+    @model_validator(mode="after")
+    def validate_credential_action(self) -> "TranslationServiceUpsertRequest":
+        env_name = str(self.profile.get("api_key_env") or "").strip()
+        if self.credential_action == "replace" and not (str(self.api_key or "").strip() or env_name):
+            raise ValueError("credential_action=replace 必须提供 API Key 或环境变量名")
+        return self
+
+
+class TranslationServiceTestRequest(BaseModel):
+    profile: dict[str, Any]
+    service_id: str | None = None
+    api_key: str | None = None
+    credential_action: CredentialAction
+    acknowledge_cost: bool = False
+
+    @model_validator(mode="after")
+    def validate_credential_action(self) -> "TranslationServiceTestRequest":
+        env_name = str(self.profile.get("api_key_env") or "").strip()
+        if self.credential_action == "replace" and not (str(self.api_key or "").strip() or env_name):
+            raise ValueError("credential_action=replace 必须提供 API Key 或环境变量名")
+        return self
+
+
+class TranslationServicesChainRequest(BaseModel):
+    # ``chain`` is accepted for callers that already use the legacy shape.
+    chain: list[str] | None = None
+    primary_service: str | None = None
+    fallback_chain: list[str] = Field(default_factory=list)
+
+    def resolved_chain(self) -> list[str]:
+        if self.chain is not None:
+            return list(self.chain)
+        return [item for item in [self.primary_service, *self.fallback_chain] if item]

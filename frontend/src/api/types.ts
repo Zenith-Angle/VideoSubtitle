@@ -99,6 +99,7 @@ export interface LlmProfile {
   provider: "local_ct2" | "openai_compatible" | "openai-completions" | string;
   api?: string;
   model?: string;
+  model_name?: string;
   /** Omitted retains the saved credential; null or an empty string clears it. */
   api_key?: string | null;
   api_key_configured?: boolean;
@@ -118,6 +119,29 @@ export interface LlmProfile {
   timeout?: number;
   system_prompt?: string;
   enabled: boolean;
+}
+
+export type CredentialAction = "keep" | "replace" | "clear";
+
+export interface TranslationServicesState {
+  services: LlmProfile[];
+  primary_service: string;
+  fallback_chain: string[];
+}
+
+export interface TranslationServiceMutation {
+  profile: Record<string, unknown>;
+  credential_action: CredentialAction;
+  api_key?: string;
+  make_primary?: boolean;
+}
+
+export interface TranslationServiceTestRequest {
+  profile: Record<string, unknown>;
+  service_id?: string;
+  credential_action: CredentialAction;
+  api_key?: string;
+  acknowledge_cost: boolean;
 }
 
 export interface LlmProfileTestResponse {
@@ -182,6 +206,13 @@ export interface AppConfig {
     };
   };
   llm_profiles: LlmProfile[];
+}
+
+export interface GlobalConfigPatch {
+  workflow: AppConfig["workflow"];
+  paths: AppConfig["paths"];
+  asr: AppConfig["asr"];
+  translation: Omit<AppConfig["translation"], "primary_profile" | "fallback_chain">;
 }
 
 export interface ProgressEvent {

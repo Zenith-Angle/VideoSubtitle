@@ -1,11 +1,15 @@
 import type {
   AppConfig,
+  GlobalConfigPatch,
   HealthResponse,
   LlmProfileTestResponse,
   LogEntry,
   ModelStatus,
   SubtitleTaskRequest,
   TaskRecord,
+  TranslationServiceMutation,
+  TranslationServicesState,
+  TranslationServiceTestRequest,
   UploadRecord,
 } from "./types";
 
@@ -282,6 +286,35 @@ export const api = {
     return request<AppConfig>("/api/config", {
       method: "PUT",
       body: JSON.stringify(config),
+    }, backendUrl);
+  },
+  saveGlobalConfig(config: GlobalConfigPatch, backendUrl?: string) {
+    return request<AppConfig>("/api/config/global", {
+      method: "PUT",
+      body: JSON.stringify(config),
+    }, backendUrl);
+  },
+  testTranslationService(payload: TranslationServiceTestRequest, backendUrl?: string) {
+    return request<LlmProfileTestResponse>("/api/config/llm/services/test", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }, backendUrl);
+  },
+  saveTranslationService(serviceId: string, payload: TranslationServiceMutation, backendUrl?: string) {
+    return request<TranslationServicesState>(`/api/config/llm/services/${encodeURIComponent(serviceId)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }, backendUrl);
+  },
+  deleteTranslationService(serviceId: string, backendUrl?: string) {
+    return request<TranslationServicesState>(`/api/config/llm/services/${encodeURIComponent(serviceId)}`, {
+      method: "DELETE",
+    }, backendUrl);
+  },
+  setTranslationServiceChain(chain: string[], backendUrl?: string) {
+    return request<TranslationServicesState>("/api/config/llm/services/chain", {
+      method: "PUT",
+      body: JSON.stringify({ chain }),
     }, backendUrl);
   },
   testLlmProfile(profileId: string, backendUrl?: string) {

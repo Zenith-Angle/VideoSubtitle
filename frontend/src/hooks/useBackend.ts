@@ -1,6 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, bootstrapSession, defaultConfig, getSessionToken, mergeConfig, normalizeTask, setSessionToken, wsUrl } from "../api/client";
-import type { AppConfig, HealthResponse, LogEntry, ModelStatus, ProgressEvent, SubtitleTaskRequest, TaskRecord } from "../api/types";
+import type {
+  AppConfig,
+  HealthResponse,
+  LogEntry,
+  ModelStatus,
+  ProgressEvent,
+  SubtitleTaskRequest,
+  TaskRecord,
+  TranslationServiceMutation,
+  TranslationServiceTestRequest,
+} from "../api/types";
+import { globalConfigPatch, mergeTranslationServices } from "../ui/translationServices";
 
 interface BackendState {
   config: AppConfig;
@@ -59,6 +70,7 @@ export function useBackend() {
   });
   const configRef = useRef(initialConfig);
   const wsGenerationRef = useRef(0);
+  const serviceMutationRef = useRef(false);
 
   useEffect(() => {
     configRef.current = state.config;
@@ -327,6 +339,81 @@ export function useBackend() {
         } catch (error) {
           reportActionError(error);
           throw error;
+        }
+      },
+      async saveGlobalConfig(config: AppConfig) {
+        try {
+          const activeUrl = configRef.current.backend_url;
+          const saved = await api.saveGlobalConfig(globalConfigPatch(config), activeUrl);
+          setState((current) => ({
+            ...current,
+            error: undefined,
+            config: {
+              ...current.config,
+              workflow: saved.workflow,
+              paths: saved.paths,
+              asr: saved.asr,
+              translation: {
+                ...saved.translation,
+                primary_profile: current.config.translation.primary_profile,
+                fallback_chain: current.config.translation.fallback_chain,
+              },
+              backend_url: activeUrl,
+            },
+          }));
+        } catch (error) {
+          reportActionError(error);
+          throw error;
+        }
+      },
+      async testTranslationService(payload: TranslationServiceTestRequest) {
+        try {
+          return await api.testTranslationService(payload, configRef.current.backend_url);
+        } catch (error) {
+          reportActionError(error);
+          throw error;
+        }
+      },
+      async saveTranslationService(serviceId: string, payload: TranslationServiceMutation) {
+        if (serviceMutationRef.current) throw new Error("另一个翻译服务操作正在进行");
+        serviceMutationRef.current = true;
+        try {
+          const saved = await api.saveTranslationService(serviceId, payload, configRef.current.backend_url);
+          setState((current) => ({ ...current, error: undefined, config: mergeTranslationServices(current.config, saved) }));
+          return saved;
+        } catch (error) {
+          reportActionError(error);
+          throw error;
+        } finally {
+          serviceMutationRef.current = false;
+        }
+      },
+      async deleteTranslationService(serviceId: string) {
+        if (serviceMutationRef.current) throw new Error("另一个翻译服务操作正在进行");
+        serviceMutationRef.current = true;
+        try {
+          const saved = await api.deleteTranslationService(serviceId, configRef.current.backend_url);
+          setState((current) => ({ ...current, error: undefined, config: mergeTranslationServices(current.config, saved) }));
+          return saved;
+        } catch (error) {
+          reportActionError(error);
+          throw error;
+        } finally {
+          serviceMutationRef.current = false;
+        }
+      },
+      async setTranslationServiceChain(chain: string[]) {
+        if (serviceMutationRef.current) throw new Error("另一个翻译服务操作正在进行");
+        serviceMutationRef.current = true;
+        try {
+          const saved = await api.setTranslationServiceChain(chain, configRef.current.backend_url);
+          setState((current) => ({ ...current, error: undefined, config: mergeTranslationServices(current.config, saved) }));
+          return saved;
+        } catch (error) {
+          reportActionError(error);
+          throw error;
+        } finally {
+          serviceMutationRef.current = false;
         }
       },
       async createTask(payload: SubtitleTaskRequest) {

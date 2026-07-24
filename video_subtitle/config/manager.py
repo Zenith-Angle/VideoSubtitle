@@ -227,6 +227,8 @@ class ConfigManager:
                     "request_retries": _bounded_int(profile.get("request_retries"), 2, 0, 5),
                 }
             )
+            if "model_name" in profile:
+                normalized_profile["model_name"] = str(profile.get("model_name") or "").strip()
             normalized_profile.pop("model", None)
             profiles[name] = normalized_profile
         asr = normalized.setdefault("asr", {})
@@ -415,11 +417,43 @@ class ConfigManager:
         with self._lock:
             candidate = copy.deepcopy(self._config)
             candidate.setdefault("llm", {})["fallback_chain"] = list(chain)
-            translation = candidate.setdefault("translation", {})
-            translation["primary_profile"] = chain[0] if chain else ""
-            translation["fallback_chain"] = list(chain[1:])
-            if "translation_profile" in translation:
-                translation["translation_profile"] = chain[0] if chain else ""
+            self._sync_translation_chain(candidate, list(chain))
+            self._validate_config(candidate)
+            self._write_unlocked(candidate)
+            self._config = candidate
+            return copy.deepcopy(self._config)
+
+    @staticmethod
+    def _sync_translation_chain(candidate: dict[str, Any], chain: list[str]) -> None:
+        translation = candidate.setdefault("translation", {})
+        translation["primary_profile"] = chain[0] if chain else ""
+        translation["fallback_chain"] = list(chain[1:])
+        if "translation_profile" in translation:
+            translation["translation_profile"] = chain[0] if chain else ""
+
+    def upsert_translation_service(
+        self,
+        name: str,
+        profile: dict[str, Any],
+        make_primary: bool = False,
+    ) -> dict[str, Any]:
+        """Persist a service and its routing change as one locked transaction."""
+
+        normalized_name = str(name).strip()
+        if not normalized_name:
+            raise ValueError("服务名称不能为空")
+        with self._lock:
+            candidate = copy.deepcopy(self._config)
+            profiles = candidate.setdefault("llm", {}).setdefault("profiles", {})
+            existing = profiles.get(normalized_name, {})
+            profiles[normalized_name] = _deep_merge(existing, copy.deepcopy(profile))
+            if make_primary:
+                prior_chain = candidate.setdefault("llm", {}).setdefault("fallback_chain", [])
+                chain = [normalized_name, *[item for item in prior_chain if item != normalized_name]]
+                candidate["llm"]["fallback_chain"] = chain
+                self._sync_translation_chain(candidate, chain)
+            self._validate_config(candidate)
+            candidate = self._normalize_config(candidate)
             self._validate_config(candidate)
             self._write_unlocked(candidate)
             self._config = candidate
@@ -454,12 +488,7 @@ class ConfigManager:
             if was_in_chain and not chain:
                 chain = [DEEPSEEK_PROFILE_ID]
             candidate.setdefault("llm", {})["fallback_chain"] = chain
-            translation = candidate.setdefault("translation", {})
-            if chain:
-                translation["primary_profile"] = chain[0]
-                translation["fallback_chain"] = list(chain[1:])
-                if "translation_profile" in translation:
-                    translation["translation_profile"] = chain[0]
+            self._sync_translation_chain(candidate, chain)
             self._validate_config(candidate)
             self._write_unlocked(candidate)
             self._config = candidate

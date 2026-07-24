@@ -7,7 +7,15 @@ from time import perf_counter
 from fastapi import APIRouter, HTTPException
 
 from video_subtitle.api.deps import get_state
-from video_subtitle.api.schemas import ChainRequest, ConnectionTestRequest, ProfileRequest, TestLLMRequest
+from video_subtitle.api.schemas import (
+    ChainRequest,
+    ConnectionTestRequest,
+    ProfileRequest,
+    TestLLMRequest,
+    TranslationServicesChainRequest,
+    TranslationServiceTestRequest,
+    TranslationServiceUpsertRequest,
+)
 from video_subtitle.infra.model_assets import asr_config_for_preset
 from video_subtitle.infra.remote_transport import (
     RemoteTransport,
@@ -23,6 +31,7 @@ PUBLIC_PROFILE_FIELDS = (
     "provider",
     "api",
     "model_id",
+    "model_name",
     "base_url",
     "auth_mode",
     "api_key_env",
@@ -52,6 +61,36 @@ def update_config(request: dict) -> dict:
     manager = get_state().config
     try:
         return to_frontend_config(manager.update(from_frontend_config(payload, manager.get())))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@router.put("/config/global")
+def update_global_config(request: dict) -> dict:
+    """Update non-routing application settings without touching saved services."""
+
+    payload = request.get("config", request)
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="全局配置必须是对象")
+    allowed = {"workflow", "paths", "asr", "translation"}
+    unknown = set(payload) - allowed
+    if unknown:
+        raise HTTPException(status_code=400, detail="全局配置不允许修改服务或翻译链")
+    sanitized: dict = {}
+    for key in allowed:
+        value = payload.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, dict):
+            raise HTTPException(status_code=400, detail=f"{key} 必须是对象")
+        sanitized[key] = copy.deepcopy(value)
+    translation = sanitized.get("translation", {})
+    forbidden_translation = {"primary_profile", "fallback_chain", "translation_profile"} & set(translation)
+    if forbidden_translation:
+        raise HTTPException(status_code=400, detail="全局配置不允许修改翻译服务或链")
+    manager = get_state().config
+    try:
+        return to_frontend_config(manager.update(sanitized))
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
@@ -117,6 +156,56 @@ def set_chain(request: ChainRequest) -> dict:
     return {"chain": get_state().config.fallback_chain()}
 
 
+@router.put("/config/llm/services/chain")
+def set_translation_services_chain(request: TranslationServicesChainRequest) -> dict:
+    manager = get_state().config
+    try:
+        cfg = manager.set_fallback_chain(request.resolved_chain())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=_safe_error_message(exc)) from None
+    return translation_services_state(cfg)
+
+
+@router.put("/config/llm/services/{name}")
+def upsert_translation_service(name: str, request: TranslationServiceUpsertRequest) -> dict:
+    manager = get_state().config
+    try:
+        profile = _service_profile_from_request(
+            request.profile,
+            manager.llm_profiles().get(name),
+            request.credential_action,
+            request.api_key,
+        )
+        cfg = manager.upsert_translation_service(name, profile, request.make_primary)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=_safe_error_message(exc)) from None
+    return translation_services_state(cfg)
+
+
+@router.delete("/config/llm/services/{name}")
+def delete_translation_service(name: str) -> dict:
+    manager = get_state().config
+    if not manager.delete_profile(name):
+        raise HTTPException(status_code=404, detail="服务不存在或不可删除")
+    return translation_services_state(manager.get())
+
+
+@router.post("/config/llm/services/test")
+def test_translation_service(request: TranslationServiceTestRequest) -> dict:
+    manager = get_state().config
+    try:
+        existing = manager.llm_profiles().get(request.service_id) if request.service_id else None
+        profile = _service_profile_from_request(
+            request.profile,
+            existing,
+            request.credential_action,
+            request.api_key,
+        )
+    except (TypeError, ValueError) as exc:
+        return _probe_error_result(str(exc), request.acknowledge_cost)
+    return _probe_translation_service(profile, request.acknowledge_cost)
+
+
 @router.post("/config/llm/test")
 def test_llm(request: TestLLMRequest) -> dict:
     return {
@@ -132,59 +221,152 @@ def test_profile(name: str, request: ConnectionTestRequest = ConnectionTestReque
     profiles = get_state().config.llm_profiles()
     if name not in profiles:
         raise HTTPException(status_code=404, detail="Profile 不存在")
-    profile = profiles[name]
-    provider = str(profile.get("provider") or profile.get("api") or "")
-    if provider not in {"openai-compatible", "openai_compatible", "openai-completions"}:
-        raise HTTPException(status_code=400, detail="该 Profile 不支持远程连通测试")
-    model = str(profile.get("model_id") or profile.get("model") or "").strip()
-    if not model:
-        raise HTTPException(status_code=400, detail="Profile 缺少模型 ID")
-    if not request.acknowledge_cost:
-        return {
-            "ok": False,
-            "validation": "format_only",
-            "message": "配置格式可检查；发送真实短探针前必须确认可能产生费用。",
-            "name": name,
-            "provider": provider,
-            "model": model,
-            "request_sent": False,
-            "cost_risk": True,
-        }
+    return _probe_translation_service(profiles[name], request.acknowledge_cost)
 
+
+def translation_services_state(cfg: dict) -> dict:
+    profiles = cfg.get("llm", {}).get("profiles", {})
+    chain = list(cfg.get("llm", {}).get("fallback_chain", []) or [])
+    timeout = cfg.get("llm", {}).get("timeout", 60)
+    primary = chain[0] if chain else str(cfg.get("translation", {}).get("primary_profile") or "")
+    return {
+        "services": [_public_service(name, profile, chain, timeout) for name, profile in profiles.items()],
+        "primary_service": primary,
+        "fallback_chain": chain[1:] if chain else [],
+    }
+
+
+def _public_service(name: str, profile: dict, chain: list[str], timeout: int) -> dict:
+    public = _public_profile_data(profile, timeout)
+    return {
+        **public,
+        "id": name,
+        # Keep the existing frontend profile shape while exposing unambiguous names.
+        "name": str(profile.get("display_name") or name),
+        "service_name": str(profile.get("display_name") or name),
+        "display_name": str(profile.get("display_name") or name),
+        "provider": public.get("provider", ""),
+        "model_id": public.get("model_id", ""),
+        "model": public.get("model_id", ""),
+        # Legacy configs do not gain a persisted value; only their public view falls back.
+        "model_name": str(profile.get("model_name") or public.get("model_id") or ""),
+        "base_url": public.get("base_url", ""),
+        "auth_mode": public.get("auth_mode", "bearer"),
+        "api_key_configured": public.get("api_key_configured", False),
+        "credential_source": public.get("credential_source", "none"),
+        "enabled": name in chain,
+    }
+
+
+def _service_profile_from_request(
+    requested: dict,
+    existing: dict | None,
+    credential_action: str,
+    api_key: str | None,
+) -> dict:
+    if not isinstance(requested, dict):
+        raise ValueError("profile 必须是对象")
+    if credential_action == "keep" and existing is None:
+        raise ValueError("新服务不能使用 credential_action=keep")
+    if credential_action not in {"keep", "replace", "clear"}:
+        raise ValueError("credential_action 无效")
+    profile = {**copy.deepcopy(existing or {}), **{key: copy.deepcopy(value) for key, value in requested.items() if key in PUBLIC_PROFILE_FIELDS}}
+    if credential_action == "replace":
+        key = str(api_key or "").strip()
+        env_name = str(profile.get("api_key_env") or "").strip()
+        if key:
+            profile["api_key"] = key
+            profile["api_key_env"] = ""
+        elif env_name:
+            profile["api_key"] = ""
+            profile["api_key_env"] = env_name
+        else:
+            raise ValueError("credential_action=replace 必须提供 API Key 或环境变量名")
+    elif credential_action == "clear":
+        profile["api_key"] = ""
+        profile["api_key_env"] = ""
+    if str(profile.get("auth_mode") or "bearer") == "none":
+        profile["api_key"] = ""
+        profile["api_key_env"] = ""
+    return profile
+
+
+def _probe_error_result(message: str, acknowledge_cost: bool) -> dict:
+    return {
+        "ok": False,
+        "validation": "format_only" if not acknowledge_cost else "remote_completion",
+        "message": _safe_error_message(message),
+        "error_category": "validation",
+        "latency_ms": None,
+        "provider": "",
+        "model": "",
+        "request_sent": False,
+        "cost_risk": True,
+    }
+
+
+def _probe_translation_service(profile: dict, acknowledge_cost: bool) -> dict:
+    provider = str(profile.get("provider") or profile.get("api") or "")
+    model = str(profile.get("model_id") or profile.get("model") or "").strip()
+    if provider not in {"openai-compatible", "openai_compatible", "openai-completions"}:
+        return _probe_error_result("该服务不支持远程连通测试", acknowledge_cost)
+    if not model:
+        return _probe_error_result("服务缺少模型 ID", acknowledge_cost)
+    auth_mode = str(profile.get("auth_mode") or "bearer")
     env_name = str(profile.get("api_key_env") or "").strip()
-    api_key = os.environ.get(env_name, "") if env_name else str(profile.get("api_key") or "")
-    started_at = perf_counter()
-    request_sent = False
+    api_key = (
+        ""
+        if auth_mode == "none"
+        else (os.environ.get(env_name, "") if env_name else str(profile.get("api_key") or ""))
+    )
     try:
         transport = RemoteTransport(
             RemoteTransportConfig(
                 base_url=str(profile.get("base_url") or ""),
                 api_key=api_key,
                 model=model,
-                auth_mode=str(profile.get("auth_mode") or "bearer"),
+                auth_mode=auth_mode,
                 allow_insecure_http=bool(profile.get("allow_insecure_http", False)),
-                timeout=float(profile.get("timeout") or 60),
+                timeout=float(profile.get("timeout", 60)),
                 # A connection probe is deliberately limited to one billable request.
                 request_retries=0,
             )
         )
+    except (TypeError, ValueError, RemoteTransportError) as exc:
+        return _probe_error_result(str(exc), acknowledge_cost)
+    if not acknowledge_cost:
+        return {
+            "ok": False,
+            "validation": "format_only",
+            "message": "配置格式已通过；发送真实短探针前必须确认可能产生费用。",
+            "error_category": None,
+            "latency_ms": None,
+            "provider": provider,
+            "model": model,
+            "request_sent": False,
+            "cost_risk": True,
+        }
+    started_at = perf_counter()
+    request_sent = False
+    try:
         request_sent = True
         data = transport.probe_chat_completion()
         choices = data.get("choices")
         first = choices[0] if isinstance(choices, list) and choices else None
         message = first.get("message") if isinstance(first, dict) else None
         content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(content, str) or not content.strip():
+        reasoning_content = message.get("reasoning_content") if isinstance(message, dict) else None
+        if not any(isinstance(value, str) and value.strip() for value in (content, reasoning_content)):
             raise RemoteTransportError("远端服务返回结构无效")
     except (TypeError, ValueError, RemoteTransportError) as exc:
         return {
             "ok": False,
             "validation": "remote_completion",
-            "message": str(exc),
-            "name": name,
+            "message": _safe_error_message(exc),
+            "error_category": "remote",
+            "latency_ms": round((perf_counter() - started_at) * 1000),
             "provider": provider,
             "model": model,
-            "latency_ms": round((perf_counter() - started_at) * 1000),
             "request_sent": request_sent,
             "cost_risk": True,
         }
@@ -192,13 +374,19 @@ def test_profile(name: str, request: ConnectionTestRequest = ConnectionTestReque
         "ok": True,
         "validation": "remote_completion",
         "message": "远端模型连接成功。",
-        "name": name,
+        "error_category": None,
+        "latency_ms": round((perf_counter() - started_at) * 1000),
         "provider": provider,
         "model": model,
-        "latency_ms": round((perf_counter() - started_at) * 1000),
         "request_sent": True,
         "cost_risk": True,
     }
+
+
+def _safe_error_message(exc: object) -> str:
+    # The transport has its own redaction; route validation must not echo a submitted key.
+    message = str(exc)
+    return message.replace("api_key", "凭据")
 
 
 @router.get("/config/asr/engines")
@@ -257,6 +445,7 @@ def from_frontend_config(cfg: dict, existing: dict | None = None) -> dict:
                 "provider": item.get("provider", ""),
                 "api": item.get("api", item.get("provider", "")),
                 "model_id": item.get("model", ""),
+                "model_name": item.get("model_name", ""),
                 "base_url": item.get("base_url", ""),
                 "auth_mode": item.get("auth_mode", "bearer"),
                 "api_key_env": item.get("api_key_env", ""),
@@ -318,6 +507,7 @@ def _public_profile_data(profile: dict, llm_timeout: int) -> dict:
             "provider": profile.get("provider", profile.get("api", "")),
             "api": profile.get("api", profile.get("provider", "")),
             "model_id": profile.get("model_id", ""),
+            "model_name": profile.get("model_name") or profile.get("model_id", ""),
             "api_key_configured": configured,
             "credential_source": source,
             "timeout": int(profile.get("timeout", llm_timeout)),

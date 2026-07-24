@@ -97,7 +97,13 @@ export function App() {
             contentProfile={draft.contentProfile === "jav" ? "jav" : "general"}
             setContentProfile={(contentProfile) => setDraft({ ...draft, contentProfile })}
             setConfig={actions.setConfig}
-            onSave={actions.saveConfig}
+            onSaveGlobal={actions.saveGlobalConfig}
+            serviceActions={{
+              test: actions.testTranslationService,
+              save: actions.saveTranslationService,
+              delete: actions.deleteTranslationService,
+              setChain: actions.setTranslationServiceChain,
+            }}
           />
         </aside>
       </div>

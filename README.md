@@ -110,7 +110,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_release.ps1 
 2. 在任务创建区域选择输入类型：视频、音频、字幕或批量。
 3. 拖入文件，或通过文件选择器选择输入路径。
 4. 在配置页选择 ASR Preset、源语言、目标语言和是否翻译。
-5. 展开 LLM Profile，配置翻译模型、API Key 和 API 地址，然后点击“保存配置”。
+5. 在“翻译服务”中新增服务，填写服务名称、模型名称、模型 ID、Base URL 和 API Key；测试通过后保存，或直接“保存并设为主要”。
 6. 创建任务并等待输出。
 
 输出规则：
@@ -184,7 +184,7 @@ release/config.json
 - `.env*`、`models/`、`release/embedded-python/`、`cache/`、`logs/`、`.tmp-tests/`、`artifacts/` 默认被忽略。
 - 对外发布包前，应使用 `build_public_release.ps1` 生成独立目录，并检查 `RUNTIME-NOTICE.txt`。
 - 默认配置中的 API Key 为空，公开仓库不包含个人凭证。
-- 配置读取与导出接口不返回 API Key；保存时省略 Key 表示保留，空值表示明确清除。
+- 配置读取与导出接口不返回 API Key；服务接口使用显式的“保留、替换、清除”凭据动作，避免空值误删密钥。
 
 ## Supported Inputs
 
@@ -209,12 +209,14 @@ release/config.json
 
 全文 LLM 请求可能包含完整字幕文本。需要完全本地处理时，应关闭远程翻译，或配置本地兼容的 completion 服务。
 
-## Remote Translation Profiles
+## Remote Translation Services
 
-设置页可以维护多组 OpenAI Chat Completions 兼容的远程翻译 Profile，并选择主 Profile 与有序备用链。每个 Profile 支持自定义：
+设置页把常规设置与翻译服务分别保存。翻译服务列表直接展示当前主要服务、模型和凭据状态；新增或编辑服务在独立对话框中完成，低频网络参数收纳在“高级设置”，备用链默认折叠。每个 OpenAI Chat Completions 兼容服务支持自定义：
 
 - API 根地址（Base URL），例如 `https://api.example.com/v1`；不要填写完整的 `/chat/completions` 地址。
-- 模型 ID（Model Name）。
+- 服务名称：只用于标识这组本地配置。
+- 模型名称（`model_name`）：只用于界面展示。
+- 模型 ID（`model_id`）：实际发送给 provider 的模型值。
 - Bearer API Key，或无需鉴权的本地兼容服务。
 - API Key 环境变量名、请求超时、网络重试次数、Thinking 和 Reasoning 参数。
 
@@ -224,7 +226,7 @@ release/config.json
 
 更推荐在启动应用前设置环境变量，并在 Profile 中只保存变量名。直接输入 API Key 是为了兼容 0.1.x 配置，会以明文写入本机 `config.json`，当前版本不提供 Keychain 加密存储。读取配置、导出配置和错误响应不会返回真实 Key。
 
-“测试连接（可能计费）”会向已保存的单个 Profile 发送一次固定短请求，不会发送字幕内容，也不会尝试备用链。该请求仍可能被 provider 计费。
+“测试连接（可能计费）”可在保存前测试当前草稿，也可测试已保存服务。它只向单个服务发送一次固定短请求，不会发送字幕内容、自动重试或尝试备用链。修改 Base URL、模型 ID、鉴权或其他请求字段后，旧的成功状态立即失效。该请求仍可能被 provider 计费。
 
 ## Development
 

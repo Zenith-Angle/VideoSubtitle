@@ -16,7 +16,8 @@
 
 - `provider` / `api`
 - `display_name`（稳定 ID 与用户可编辑名称分离）
-- `model_id`
+- `model_name`（仅供界面展示；旧配置缺失时展示层回退到 `model_id`）
+- `model_id`（唯一发送给 provider 的模型值）
 - `base_url`
 - `auth_mode`: `bearer` 或 `none`
 - `api_key_env`
@@ -29,12 +30,13 @@
 
 ### Secret 协议
 
-公共响应只返回 `api_key_configured` 与 `credential_source`，不返回真实 Key 或掩码。写入语义统一为：
+公共响应只返回 `api_key_configured` 与 `credential_source`，不返回真实 Key 或掩码。专用服务接口使用显式的 `credential_action`：
 
-- 字段省略：保留；
-- `null` 或空字符串：清除；
-- 非空字符串：替换；
-- `********`：兼容旧客户端，按省略处理且绝不保存。
+- `keep`：只允许已有服务，复用已保存凭据；
+- `replace`：携带非空 `api_key`，或在 Profile 中提供新的 `api_key_env` 引用；两者都没有时拒绝；
+- `clear`：显式清除凭据。
+
+旧的全量配置接口继续兼容“省略即保留、空值即清除、`********` 即保留”，但新界面不再依赖这种隐式语义。
 
 导出与错误响应不得包含真实 Key。系统 Keychain 需要新增生产依赖、迁移事务与 Windows 打包验证，因此本 ADR 不授权引入；`api_key_env` 是本阶段无新增依赖的安全存储路径。
 
@@ -53,7 +55,9 @@ completion 与 translation client 共用一个 `httpx` 传输层，并显式禁�
 - `Retry-After` 支持秒数和 HTTP-date，等待上限 60 秒。
 - 网络重试由 Profile 的 `request_retries` 控制；翻译完整性重试继续使用独立预算。
 
-连接测试使用已保存的单一 Profile，发送固定短文本且不走 fallback。未设置 `acknowledge_cost=true` 时只做本地校验；明确确认后才发送真实请求。响应只包含结果、阶段、延迟、provider/model 和安全错误摘要，不返回 completion 内容。
+连接测试可使用未保存草稿，或通过服务 ID 复用已保存凭据；它发送固定短文本且不走 fallback。未设置 `acknowledge_cost=true` 时只做本地校验；明确确认后才发送真实请求。探针禁用自动重试和重定向，并限制响应体大小。响应只包含结果、阶段、延迟、provider/model 和安全错误摘要，不返回 completion 内容。
+
+常规设置与翻译服务使用不同写入域。常规设置接口采用白名单更新，不能修改服务集合、主要服务或备用链；服务 CRUD 只返回脱敏的服务状态，由界面局部合并，因此任一侧未保存的草稿不会被另一侧覆盖。服务集合和翻译链在同一原子更新中校验，禁止重复、未知或不支持的链路引用。
 
 ### 任务选路
 

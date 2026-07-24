@@ -413,6 +413,240 @@ def test_frontend_source_language_is_persisted_to_asr() -> None:
     assert backend_cfg["asr"]["language"] == "ja"
 
 
+def test_translation_services_api_keeps_credentials_private_and_model_name_compatible(app, config_manager) -> None:
+    client = authenticated_client(app)
+    response = client.put(
+        "/api/config/llm/services/gateway",
+        json={
+            "profile": {
+                "display_name": "My Gateway",
+                "provider": "openai-completions",
+                "model_id": "provider-model-id",
+                "model_name": "Readable Model",
+                "base_url": "https://gateway.example.test/v1",
+                "auth_mode": "bearer",
+                "request_retries": 4,
+                "timeout": 91,
+                "system_prompt": "Translate faithfully.",
+            },
+            "credential_action": "replace",
+            "api_key": "new-secret-value",
+            "make_primary": True,
+        },
+    )
+
+    assert response.status_code == 200
+    state = response.json()
+    assert state["primary_service"] == "gateway"
+    service = next(item for item in state["services"] if item["id"] == "gateway")
+    assert service["service_name"] == "My Gateway"
+    assert service["model_id"] == "provider-model-id"
+    assert service["model_name"] == "Readable Model"
+    assert service["request_retries"] == 4
+    assert service["timeout"] == 91
+    assert service["system_prompt"] == "Translate faithfully."
+    assert "new-secret-value" not in json.dumps(state)
+    assert config_manager.llm_profiles()["gateway"]["api_key"] == "new-secret-value"
+    public_service = next(
+        item for item in client.get("/api/config").json()["llm_profiles"] if item["id"] == "gateway"
+    )
+    assert public_service["model_name"] == "Readable Model"
+
+    keep = client.put(
+        "/api/config/llm/services/gateway",
+        json={
+            "profile": {"model_name": "Updated label"},
+            "credential_action": "keep",
+        },
+    )
+    assert keep.status_code == 200
+    assert config_manager.llm_profiles()["gateway"]["api_key"] == "new-secret-value"
+
+    clear = client.put(
+        "/api/config/llm/services/gateway",
+        json={"profile": {}, "credential_action": "clear"},
+    )
+    assert clear.status_code == 200
+    assert config_manager.llm_profiles()["gateway"]["api_key"] == ""
+
+    rejected = client.put(
+        "/api/config/llm/services/new-service",
+        json={"profile": {}, "credential_action": "keep"},
+    )
+    assert rejected.status_code == 400
+
+
+def test_translation_services_draft_probe_is_gated_once_and_never_persists(app, config_manager, monkeypatch) -> None:
+    import video_subtitle.api.routes.config as config_route
+
+    calls = 0
+
+    class FakeTransport:
+        def __init__(self, config):
+            self.config = config
+
+        def probe_chat_completion(self):
+            nonlocal calls
+            calls += 1
+            return {"choices": [{"message": {"content": "OK"}}]}
+
+    monkeypatch.setattr(config_route, "RemoteTransport", FakeTransport)
+    payload = {
+        "profile": {
+            "provider": "openai-completions",
+            "model_id": "draft-model",
+            "base_url": "https://draft.example.test/v1",
+            "auth_mode": "bearer",
+        },
+        "credential_action": "replace",
+        "api_key": "draft-secret",
+    }
+    gated = authenticated_client(app).post("/api/config/llm/services/test", json=payload)
+    assert gated.status_code == 200
+    assert gated.json()["request_sent"] is False
+    assert calls == 0
+    assert "draft" not in config_manager.llm_profiles()
+
+    sent = authenticated_client(app).post(
+        "/api/config/llm/services/test", json={**payload, "acknowledge_cost": True}
+    )
+    assert sent.status_code == 200
+    assert sent.json()["ok"] is True
+    assert sent.json()["request_sent"] is True
+    assert calls == 1
+    assert "draft-secret" not in json.dumps(sent.json())
+    assert "draft" not in config_manager.llm_profiles()
+
+
+@pytest.mark.parametrize(
+    ("profile", "expected_message"),
+    [
+        (
+            {
+                "provider": "openai-completions",
+                "model_id": "draft-model",
+                "base_url": "http://remote.example.test/v1",
+                "auth_mode": "none",
+            },
+            "HTTPS",
+        ),
+        (
+            {
+                "provider": "openai-completions",
+                "model_id": "draft-model",
+                "base_url": "https://draft.example.test/v1",
+                "auth_mode": "none",
+                "timeout": 0,
+            },
+            "配置无效",
+        ),
+        (
+            {
+                "provider": "openai-completions",
+                "model_id": "draft-model",
+                "base_url": "https://draft.example.test/v1",
+                "auth_mode": "bearer",
+            },
+            "凭据",
+        ),
+    ],
+)
+def test_translation_service_cost_gate_runs_local_validation_without_network(app, profile, expected_message) -> None:
+    response = authenticated_client(app).post(
+        "/api/config/llm/services/test",
+        json={
+            "profile": profile,
+            "credential_action": "clear",
+            "acknowledge_cost": False,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["request_sent"] is False
+    assert response.json()["validation"] == "format_only"
+    assert expected_message in response.json()["message"]
+
+
+def test_translation_service_can_replace_an_inline_key_with_an_environment_reference(app, config_manager) -> None:
+    client = authenticated_client(app)
+    response = client.put(
+        "/api/config/llm/services/env-gateway",
+        json={
+            "profile": {
+                "display_name": "Environment Gateway",
+                "provider": "openai-completions",
+                "model_id": "environment-model",
+                "model_name": "Environment Model",
+                "base_url": "https://environment.example.test/v1",
+                "auth_mode": "bearer",
+                "api_key_env": "VIDEOSUBTITLE_TEST_GATEWAY_KEY",
+            },
+            "credential_action": "replace",
+        },
+    )
+
+    assert response.status_code == 200
+    service = next(item for item in response.json()["services"] if item["id"] == "env-gateway")
+    assert service["credential_source"] == "environment"
+    assert service["api_key_configured"] is False
+    stored = config_manager.llm_profiles()["env-gateway"]
+    assert stored["api_key_env"] == "VIDEOSUBTITLE_TEST_GATEWAY_KEY"
+    assert stored["api_key"] == ""
+
+def test_translation_service_probe_accepts_reasoning_only_compatible_response(app, monkeypatch) -> None:
+    import video_subtitle.api.routes.config as config_route
+
+    class ReasoningTransport:
+        def __init__(self, config):
+            self.config = config
+
+        def probe_chat_completion(self):
+            return {"choices": [{"message": {"content": None, "reasoning_content": "OK"}}]}
+
+    monkeypatch.setattr(config_route, "RemoteTransport", ReasoningTransport)
+    response = authenticated_client(app).post(
+        "/api/config/llm/services/test",
+        json={
+            "profile": {
+                "provider": "openai-completions",
+                "model_id": "reasoning-model",
+                "base_url": "https://reasoning.example.test/v1",
+                "auth_mode": "none",
+            },
+            "credential_action": "clear",
+            "acknowledge_cost": True,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+
+
+def test_global_config_cannot_change_services_or_chain(app, config_manager) -> None:
+    client = authenticated_client(app)
+    before = config_manager.get()
+    updated = client.put("/api/config/global", json={"translation": {"batch_size": 12}})
+    assert updated.status_code == 200
+    assert config_manager.get()["translation"]["batch_size"] == 12
+    assert config_manager.fallback_chain() == before["llm"]["fallback_chain"]
+
+    rejected = client.put(
+        "/api/config/global",
+        json={"translation": {"primary_profile": "local_ct2_nllb"}},
+    )
+    assert rejected.status_code == 400
+    assert config_manager.fallback_chain() == before["llm"]["fallback_chain"]
+
+
+def test_translation_services_chain_route_uses_the_atomic_chain_validation(app) -> None:
+    client = authenticated_client(app)
+    rejected = client.put("/api/config/llm/services/chain", json={"chain": ["missing"]})
+    assert rejected.status_code == 400
+    state = client.put("/api/config/llm/services/chain", json={"chain": ["deepseek_flash"]})
+    assert state.status_code == 200
+    assert state.json()["primary_service"] == "deepseek_flash"
+
+
 def test_create_task_infers_subtitle_kind(app, tmp_path, monkeypatch) -> None:
     created: dict[str, object] = {}
 

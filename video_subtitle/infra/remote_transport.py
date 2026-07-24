@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 import ipaddress
+import json
 import random
 import time
 from typing import Any, Literal
@@ -30,6 +31,7 @@ class RemoteTransportConfig:
     allow_insecure_http: bool = False
     timeout: float = 180.0
     request_retries: int = 2
+    response_max_bytes: int = 4 * 1024 * 1024
 
 
 def _is_local_insecure_host(host: str) -> bool:
@@ -100,7 +102,12 @@ class RemoteTransport:
             raise RemoteTransportError("认证模式无效")
         if config.auth_mode == "bearer" and not config.api_key:
             raise RemoteTransportError("远端服务缺少 api_key")
-        if config.timeout <= 0 or config.timeout > 600 or not 0 <= config.request_retries <= 5:
+        if (
+            config.timeout <= 0
+            or config.timeout > 600
+            or not 0 <= config.request_retries <= 5
+            or config.response_max_bytes <= 0
+        ):
             raise RemoteTransportError("远端请求配置无效")
         self.config = config
         self._base_url = validated_base_url(config)
@@ -148,7 +155,30 @@ class RemoteTransport:
         for attempt in range(self.config.request_retries + 1):
             try:
                 with self._new_client() as client:
-                    response = client.post(self.endpoint, headers=request_headers, json=dict(payload), timeout=effective_timeout)
+                    with client.stream(
+                        "POST",
+                        self.endpoint,
+                        headers=request_headers,
+                        json=dict(payload),
+                        timeout=effective_timeout,
+                    ) as response:
+                        status_code = response.status_code
+                        response_headers = response.headers
+                        response_media_type = response_headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+                        if 300 <= status_code < 400:
+                            raise RemoteTransportError("远端服务拒绝重定向")
+                        if status_code in {429, 500, 502, 503, 504}:
+                            if attempt < self.config.request_retries:
+                                self._sleep(self._backoff(attempt, response_headers.get("Retry-After")))
+                                continue
+                            raise RemoteTransportError(f"远端服务请求失败（HTTP {status_code}）")
+                        if status_code >= 400:
+                            raise RemoteTransportError(f"远端服务请求失败（HTTP {status_code}）")
+                        body = bytearray()
+                        for chunk in response.iter_bytes():
+                            body.extend(chunk)
+                            if len(body) > self.config.response_max_bytes:
+                                raise RemoteTransportError("远端服务响应过大")
             except (httpx.ConnectError, httpx.ConnectTimeout):
                 if attempt < self.config.request_retries:
                     self._sleep(self._backoff(attempt))
@@ -159,18 +189,13 @@ class RemoteTransport:
             except httpx.HTTPError:
                 raise RemoteTransportError("远端服务请求失败") from None
 
-            if 300 <= response.status_code < 400:
-                raise RemoteTransportError("远端服务拒绝重定向")
-            if response.status_code in {429, 500, 502, 503, 504}:
-                if attempt < self.config.request_retries:
-                    self._sleep(self._backoff(attempt, response.headers.get("Retry-After")))
-                    continue
-                raise RemoteTransportError(f"远端服务请求失败（HTTP {response.status_code}）")
-            if response.status_code >= 400:
-                raise RemoteTransportError(f"远端服务请求失败（HTTP {response.status_code}）")
             try:
-                data = response.json()
-            except ValueError:
+                data = json.loads(body)
+            except (TypeError, ValueError, UnicodeDecodeError):
+                if response_media_type and response_media_type not in {"application/json", "text/json"}:
+                    raise RemoteTransportError(
+                        "远端服务返回非 JSON 响应，请检查 Base URL 是否包含正确的 API 根路径"
+                    ) from None
                 raise RemoteTransportError("远端服务返回了无效 JSON") from None
             if not isinstance(data, dict):
                 raise RemoteTransportError("远端服务返回结构无效")
@@ -184,7 +209,7 @@ class RemoteTransport:
             {
                 "model": self.config.model,
                 "messages": [{"role": "user", "content": "Reply with OK."}],
-                "max_tokens": 1,
+                "max_tokens": 8,
                 "stream": False,
             }
         )

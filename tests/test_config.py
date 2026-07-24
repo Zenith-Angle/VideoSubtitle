@@ -176,6 +176,36 @@ def test_invalid_remote_profile_does_not_mutate_config(config_manager: ConfigMan
     assert config_manager.get() == before
 
 
+def test_translation_service_upsert_is_atomic_and_promotes_without_losing_chain(config_manager, monkeypatch) -> None:
+    config_manager.upsert_translation_service(
+        "first",
+        {
+            "provider": "openai-completions",
+            "model_id": "first-model",
+            "model_name": "First model",
+            "base_url": "https://first.example.test/v1",
+            "auth_mode": "none",
+        },
+        make_primary=True,
+    )
+    assert config_manager.fallback_chain() == ["first", "deepseek_flash"]
+    before = config_manager.get()
+
+    monkeypatch.setattr(config_manager, "_write_unlocked", lambda candidate: (_ for _ in ()).throw(OSError("disk failed")))
+    with pytest.raises(OSError, match="disk failed"):
+        config_manager.upsert_translation_service(
+            "second",
+            {
+                "provider": "openai-completions",
+                "model_id": "second-model",
+                "base_url": "https://second.example.test/v1",
+                "auth_mode": "none",
+            },
+            make_primary=True,
+        )
+    assert config_manager.get() == before
+
+
 @pytest.mark.parametrize("config_version", [1, 2])
 def test_invalid_remote_profile_on_disk_fails_closed(tmp_path, config_version) -> None:
     config_file = tmp_path / "config.json"

@@ -160,3 +160,43 @@ def test_remote_transport_none_auth_allows_no_key_and_bearer_rejects_it() -> Non
 
     client = _transport(lambda request: httpx.Response(200, json={"ok": True}), api_key="", auth_mode="none")
     assert client.post_chat_completion({"model": "m"}) == {"ok": True}
+
+
+def test_remote_transport_limits_success_response_before_json_parsing() -> None:
+    client = _transport(
+        lambda request: httpx.Response(200, content=b'{"body":"' + b"x" * 64 + b'"}'),
+        response_max_bytes=32,
+    )
+
+    with pytest.raises(RemoteTransportError, match="响应过大") as exc:
+        client.post_chat_completion({"model": "m"})
+
+    assert "x" * 16 not in str(exc.value)
+
+
+def test_remote_transport_explains_html_success_as_a_probable_base_url_error() -> None:
+    client = _transport(
+        lambda request: httpx.Response(
+            200,
+            headers={"Content-Type": "text/html; charset=utf-8"},
+            text="<html>gateway landing page</html>",
+        )
+    )
+
+    with pytest.raises(RemoteTransportError, match="Base URL") as exc:
+        client.post_chat_completion({"model": "m"})
+
+    assert "gateway landing page" not in str(exc.value)
+
+
+def test_probe_chat_completion_uses_a_small_reasoning_compatible_budget() -> None:
+    captured_payload: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_payload.update(__import__("json").loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"reasoning_content": "OK"}}]})
+
+    _transport(handler).probe_chat_completion()
+
+    assert captured_payload["stream"] is False
+    assert captured_payload["max_tokens"] == 8
