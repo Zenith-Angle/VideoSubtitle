@@ -68,7 +68,6 @@ def validate() -> list[str]:
         '"python._pth"',
         "$isolatedPaths",
         "$BackendDir",
-        "import site",
         "ensurepip --upgrade",
     ):
         if required not in prepare:

@@ -99,7 +99,6 @@ DLLs
 Lib
 Lib\site-packages
 $BackendDir
-import site
 "@
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText(
