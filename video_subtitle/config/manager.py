@@ -40,6 +40,11 @@ CONSERVATIVE_TRANSLATION_TUNING = {
 }
 REMOTE_PROVIDERS = {"openai-compatible", "openai_compatible", "openai-completions"}
 ENV_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+REMOTE_LONG_DOCUMENT_DEFAULTS = {
+    "max_cues_per_request": 80,
+    "max_request_chars": 48_000,
+    "max_output_tokens": 8_192,
+}
 
 
 def _bounded_int(value: Any, default: int, minimum: int, maximum: int) -> int:
@@ -123,6 +128,20 @@ def _normalize_deepseek_profile(profile: object, fallback: dict[str, Any]) -> di
     return normalized
 
 
+def _normalize_remote_long_document_limits(profile: dict[str, Any]) -> dict[str, Any]:
+    normalized = copy.deepcopy(profile)
+    normalized["max_cues_per_request"] = _bounded_int(
+        profile.get("max_cues_per_request"), REMOTE_LONG_DOCUMENT_DEFAULTS["max_cues_per_request"], 1, 500
+    )
+    normalized["max_request_chars"] = _bounded_int(
+        profile.get("max_request_chars"), REMOTE_LONG_DOCUMENT_DEFAULTS["max_request_chars"], 4_096, 500_000
+    )
+    normalized["max_output_tokens"] = _bounded_int(
+        profile.get("max_output_tokens"), REMOTE_LONG_DOCUMENT_DEFAULTS["max_output_tokens"], 512, 262_144
+    )
+    return normalized
+
+
 def _migrate_existing_config(config: dict[str, Any], default: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     migrated = copy.deepcopy(config)
     changed = False
@@ -156,6 +175,16 @@ def _migrate_existing_config(config: dict[str, Any], default: dict[str, Any]) ->
     if profiles[DEEPSEEK_PROFILE_ID] != canonical:
         profiles[DEEPSEEK_PROFILE_ID] = canonical
         changed = True
+    for name, profile in list(profiles.items()):
+        if not isinstance(profile, dict):
+            continue
+        provider = str(profile.get("provider") or profile.get("api") or "").lower()
+        if provider not in REMOTE_PROVIDERS:
+            continue
+        canonical_profile = _normalize_remote_long_document_limits(profile)
+        if profile != canonical_profile:
+            profiles[name] = canonical_profile
+            changed = True
     return migrated, changed
 
 
@@ -227,6 +256,7 @@ class ConfigManager:
                     "request_retries": _bounded_int(profile.get("request_retries"), 2, 0, 5),
                 }
             )
+            normalized_profile = _normalize_remote_long_document_limits(normalized_profile)
             if "model_name" in profile:
                 normalized_profile["model_name"] = str(profile.get("model_name") or "").strip()
             normalized_profile.pop("model", None)
@@ -271,10 +301,15 @@ class ConfigManager:
             try:
                 timeout = float(profile.get("timeout", config.get("llm", {}).get("timeout", 60)))
                 request_retries = int(profile.get("request_retries", 2))
+                max_cues = int(profile.get("max_cues_per_request", REMOTE_LONG_DOCUMENT_DEFAULTS["max_cues_per_request"]))
+                max_chars = int(profile.get("max_request_chars", REMOTE_LONG_DOCUMENT_DEFAULTS["max_request_chars"]))
+                max_output_tokens = int(profile.get("max_output_tokens", REMOTE_LONG_DOCUMENT_DEFAULTS["max_output_tokens"]))
             except (TypeError, ValueError):
                 raise ValueError(f"Profile {name} 的超时或重试配置无效") from None
             if not 5 <= timeout <= 600 or not 0 <= request_retries <= 5:
                 raise ValueError(f"Profile {name} 的超时或重试配置超出范围")
+            if not (1 <= max_cues <= 500 and 4_096 <= max_chars <= 500_000 and 512 <= max_output_tokens <= 262_144):
+                raise ValueError(f"Profile {name} 的长文请求配置超出范围")
             try:
                 validated_base_url(
                     RemoteTransportConfig(

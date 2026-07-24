@@ -4,6 +4,7 @@ import pytest
 import httpx
 
 from video_subtitle.infra.completion_clients import (
+    CompletionValidationError,
     CompletionResponse,
     FallbackCompletionClient,
     OpenAICompletionConfig,
@@ -11,6 +12,7 @@ from video_subtitle.infra.completion_clients import (
     build_completion_client,
 )
 from video_subtitle.infra.errors import ProviderUnavailableError
+from video_subtitle.infra.errors import TranslationInterrupted
 from video_subtitle.infra.remote_transport import RemoteTransport, RemoteTransportConfig
 
 
@@ -142,6 +144,68 @@ def test_fallback_completion_uses_next_provider() -> None:
     assert [attempt.ok for attempt in client.last_attempts] == [False, True]
 
 
+def test_validated_fallback_rejects_structurally_invalid_success_before_using_next_provider() -> None:
+    class Invalid:
+        name = "invalid"
+        profile_id = "invalid-profile"
+        config = type("Config", (), {"model": "invalid-model"})()
+
+        def complete(self, *args, **kwargs):
+            return CompletionResponse('{"cues":[]}', "invalid", "invalid-model")
+
+    class Valid:
+        name = "valid"
+        profile_id = "valid-profile"
+        config = type("Config", (), {"model": "valid-model"})()
+
+        def complete(self, *args, **kwargs):
+            return CompletionResponse('{"cues":[{"id":1}]}', "valid", "valid-model")
+
+    client = FallbackCompletionClient([Invalid(), Valid()])
+
+    response = client.complete_validated(
+        "prompt",
+        validator=lambda item: (
+            None
+            if '"id":1' in item.text
+            else (_ for _ in ()).throw(CompletionValidationError("missing core cue"))
+        ),
+        attempt_context="translation chunk 1/1",
+    )
+
+    assert response.provider == "valid"
+    assert [attempt.ok for attempt in client.last_attempts] == [False, True]
+    assert client.last_attempts[0].profile_id == "invalid-profile"
+    assert client.last_attempts[0].category == "validation"
+    assert client.last_attempts[0].context == "translation chunk 1/1"
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("programming failure"), TranslationInterrupted("cancelled")])
+def test_validated_fallback_does_not_swallow_programming_errors_or_cancellation(failure: Exception) -> None:
+    calls: list[str] = []
+
+    class Failing:
+        name = "failing"
+
+        def complete(self, *args, **kwargs):
+            calls.append("failing")
+            raise failure
+
+    class ShouldNotRun:
+        name = "should-not-run"
+
+        def complete(self, *args, **kwargs):
+            calls.append("should-not-run")
+            return CompletionResponse("{}", self.name)
+
+    client = FallbackCompletionClient([Failing(), ShouldNotRun()])
+
+    with pytest.raises(type(failure), match=str(failure)):
+        client.complete_validated("prompt", validator=lambda response: response)
+
+    assert calls == ["failing"]
+
+
 def test_openai_completion_sends_full_request_overrides_once() -> None:
     captured: list[dict] = []
 
@@ -169,6 +233,35 @@ def test_openai_completion_sends_full_request_overrides_once() -> None:
     assert captured[0]["json"]["thinking"] == {"type": "enabled"}
     assert captured[0]["json"]["reasoning_effort"] == "max"
     assert captured[0]["timeout"] == 900
+
+
+def test_openai_completion_uses_profile_request_defaults_without_call_overrides() -> None:
+    captured: list[dict] = []
+
+    class Transport:
+        def post_chat_completion(self, payload, *, headers, timeout):
+            captured.append({"json": payload, "timeout": timeout})
+            return {"choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}]}
+
+    client = OpenAICompatibleCompletionClient(
+        OpenAICompletionConfig(
+            "https://llm.example.test",
+            "sk-test",
+            "model",
+            timeout=77,
+            thinking="disabled",
+            reasoning_effort="high",
+            max_output_tokens=12_288,
+        ),
+        remote_transport=Transport(),
+    )
+
+    client.complete("prompt", response_format={"type": "json_object"})
+
+    assert captured[0]["json"]["max_tokens"] == 12_288
+    assert captured[0]["json"]["thinking"] == {"type": "disabled"}
+    assert captured[0]["json"]["reasoning_effort"] == "high"
+    assert captured[0]["timeout"] == 77
 
 
 def test_openai_completion_rejects_truncated_response() -> None:

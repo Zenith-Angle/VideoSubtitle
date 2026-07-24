@@ -101,6 +101,9 @@ export interface LlmProfile {
   allow_insecure_http?: boolean;
   api_key_env?: string;
   request_retries?: number;
+  max_cues_per_request?: number;
+  max_request_chars?: number;
+  max_output_tokens?: number;
   base_url?: string;
   region?: string;
   thinking?: "enabled" | "disabled" | "";

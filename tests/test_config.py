@@ -275,9 +275,13 @@ def test_v1_remote_profile_golden_migrates_with_backup(tmp_path) -> None:
     assert profile["api_key"] == "legacy-placeholder-secret"
     assert profile["auth_mode"] == "bearer"
     assert profile["request_retries"] == 2
+    assert profile["max_cues_per_request"] == 80
+    assert profile["max_request_chars"] == 48_000
+    assert profile["max_output_tokens"] == 8_192
     persisted = json.loads(config_file.read_text(encoding="utf-8"))
     assert persisted["llm"]["profiles"]["legacy_remote"]["provider"] == "openai-completions"
     assert persisted["llm"]["profiles"]["legacy_remote"]["request_retries"] == 2
+    assert persisted["llm"]["profiles"]["legacy_remote"]["max_cues_per_request"] == 80
     assert config_file.with_suffix(".pre-v2.bak").read_text(encoding="utf-8") == original
 
 
@@ -322,6 +326,26 @@ def test_existing_config_without_deepseek_profile_gets_blank_default(tmp_path) -
 
     assert cfg["llm"]["profiles"]["deepseek_flash"]["api_key"] == ""
     assert cfg["llm"]["profiles"]["local"]["model_id"] == "local"
+
+
+def test_remote_profile_rejects_invalid_long_document_limits(config_manager: ConfigManager) -> None:
+    before = config_manager.get()
+
+    with pytest.raises(ValueError, match="长文请求配置超出范围"):
+        config_manager.upsert_profile(
+            "remote",
+            {
+                "provider": "openai-completions",
+                "model_id": "model",
+                "base_url": "https://api.example.test/v1",
+                "auth_mode": "none",
+                "max_cues_per_request": 0,
+                "max_request_chars": 1_000,
+                "max_output_tokens": 100,
+            },
+        )
+
+    assert config_manager.get() == before
 
 
 def test_legacy_automatic_translation_tuning_is_migrated(tmp_path) -> None:

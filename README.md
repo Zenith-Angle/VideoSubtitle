@@ -113,6 +113,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_release.ps1 
 5. 在“翻译服务”中新增服务，填写服务名称、模型名称、模型 ID、Base URL 和 API Key；测试通过后保存，或直接“保存并设为主要”。
 6. 创建任务并等待输出。
 
+远程服务的高级设置包含单次字幕条数、单次请求字符、最大输出 Tokens、Thinking 和 Reasoning effort。基础模式会按服务限制分段，并把前后字幕作为只读上下文；模型只能修改文本，cue ID、顺序和时间戳必须完整保持。HTTP 成功但结构不完整的响应会进入下一 fallback，而不会发布残缺字幕。
+
+如果视频已经完成 ASR，但远程翻译阶段失败，可以直接复用保留的 ASR JSON 继续后处理，不重新读取视频或运行 ASR：
+
+```powershell
+python scripts\reprocess_subtitle_json.py --config C:\path\to\config.json --source-json C:\path\to\asr.json --media C:\path\to\movie.mp4 --profile my-service --content-profile jav
+```
+
+进阶模式的三轨校正仍使用整片语义契约。若整片请求超过所选服务的字符上限，任务会在发送前提示切换基础模式或调整该服务限制，不会静默拆分后拼接。
+
 输出规则：
 
 - 视频翻译结果固定发布为输入目录旁的精确同名字幕，例如 `movie.mp4` 对应 `movie.srt`；音频和字幕任务沿用安全的 `chinese_srt_path` 命名。

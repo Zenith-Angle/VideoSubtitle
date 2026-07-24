@@ -378,6 +378,9 @@ def test_frontend_config_merges_primary_and_fallback_chain() -> None:
                 "api_key": "",
                 "base_url": "https://api.deepseek.com",
                 "thinking": "disabled",
+                "max_cues_per_request": 50,
+                "max_request_chars": 48_000,
+                "max_output_tokens": 8_192,
                 "reasoning_effort": "",
                 "prompt_format": "numbered",
                 "temperature": 0.2,
@@ -402,10 +405,46 @@ def test_frontend_config_merges_primary_and_fallback_chain() -> None:
     assert backend_cfg["translation"]["enabled"] is False
     assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["api"] == "openai-completions"
     assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["thinking"] == "disabled"
+    assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["max_cues_per_request"] == 50
+    assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["max_request_chars"] == 48_000
+    assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["max_output_tokens"] == 8_192
     assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["prompt_format"] == "numbered"
     assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["temperature"] == 0.2
     assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["top_p"] == 0.8
     assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["think"] is False
+
+
+def test_remote_long_document_limits_survive_complete_frontend_round_trip() -> None:
+    backend_cfg = {
+        "llm": {
+            "timeout": 60,
+            "fallback_chain": ["remote"],
+            "profiles": {
+                "remote": {
+                    "display_name": "Remote",
+                    "provider": "openai-completions",
+                    "api": "openai-completions",
+                    "model_id": "model-id",
+                    "base_url": "https://api.example.test/v1",
+                    "auth_mode": "none",
+                    "max_cues_per_request": 50,
+                    "max_request_chars": 48_000,
+                    "max_output_tokens": 8_192,
+                }
+            },
+        },
+        "translation": {},
+        "asr": {},
+        "paths": {},
+    }
+
+    frontend_cfg = to_frontend_config(backend_cfg)
+    restored = from_frontend_config(frontend_cfg, backend_cfg)
+    profile = restored["llm"]["profiles"]["remote"]
+
+    assert profile["max_cues_per_request"] == 50
+    assert profile["max_request_chars"] == 48_000
+    assert profile["max_output_tokens"] == 8_192
 
 
 def test_public_config_never_exposes_credentials_embedded_in_url() -> None:
@@ -486,6 +525,9 @@ def test_translation_services_api_keeps_credentials_private_and_model_name_compa
                 "auth_mode": "bearer",
                 "request_retries": 4,
                 "timeout": 91,
+                "max_cues_per_request": 60,
+                "max_request_chars": 64000,
+                "max_output_tokens": 12288,
                 "system_prompt": "Translate faithfully.",
             },
             "credential_action": "replace",
@@ -503,6 +545,9 @@ def test_translation_services_api_keeps_credentials_private_and_model_name_compa
     assert service["model_name"] == "Readable Model"
     assert service["request_retries"] == 4
     assert service["timeout"] == 91
+    assert service["max_cues_per_request"] == 60
+    assert service["max_request_chars"] == 64000
+    assert service["max_output_tokens"] == 12288
     assert service["system_prompt"] == "Translate faithfully."
     assert "new-secret-value" not in json.dumps(state)
     assert config_manager.llm_profiles()["gateway"]["api_key"] == "new-secret-value"
@@ -510,6 +555,7 @@ def test_translation_services_api_keeps_credentials_private_and_model_name_compa
         item for item in client.get("/api/config").json()["llm_profiles"] if item["id"] == "gateway"
     )
     assert public_service["model_name"] == "Readable Model"
+    assert public_service["max_cues_per_request"] == 60
 
     keep = client.put(
         "/api/config/llm/services/gateway",
@@ -520,6 +566,7 @@ def test_translation_services_api_keeps_credentials_private_and_model_name_compa
     )
     assert keep.status_code == 200
     assert config_manager.llm_profiles()["gateway"]["api_key"] == "new-secret-value"
+    assert config_manager.llm_profiles()["gateway"]["max_request_chars"] == 64000
 
     clear = client.put(
         "/api/config/llm/services/gateway",

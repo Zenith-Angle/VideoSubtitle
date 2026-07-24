@@ -6,7 +6,9 @@ import pytest
 
 from video_subtitle.domain.models import SubtitleSegment
 from video_subtitle.infra.completion_clients import CompletionResponse
+from video_subtitle.infra.completion_clients import CompletionValidationError
 from video_subtitle.infra.errors import TranslationInterrupted
+from video_subtitle.infra.errors import ProviderUnavailableError
 from video_subtitle.services.advanced_pipeline_service import (
     AdvancedInputTrack,
     AdvancedPipelineConfig,
@@ -100,10 +102,10 @@ def test_two_whole_document_calls_pass_complete_json_and_jav_prompt():
     assert "用户翻译提示" in completion.calls[1][1]["system_prompt"]
     for _, options in completion.calls:
         assert options["response_format"] == {"type": "json_object"}
-        assert options["max_tokens"] == 262_144
-        assert options["timeout"] == 900.0
-        assert options["thinking"] == "enabled"
-        assert options["reasoning_effort"] == "max"
+        assert options["max_tokens"] is None
+        assert options["timeout"] is None
+        assert options["thinking"] is None
+        assert options["reasoning_effort"] is None
 
     # The model may change cue count, IDs, times, and order. Local code only
     # normalizes IDs by returned array order for deterministic SRT numbering.
@@ -218,3 +220,139 @@ def test_basic_translation_uses_source_document_without_jav_tag_prompt():
     assert payload["source_stage"] == "basic"
     assert payload["source_document"] == source
     assert "JAV 成人内容翻译规则" not in completion.calls[0][1]["system_prompt"]
+
+
+class ChunkEchoCompletion:
+    name = "chunk-echo"
+
+    def __init__(self, mutate=None, *, list_root=False):
+        self.calls = []
+        self.mutate = mutate
+        self.list_root = list_root
+
+    def complete(self, prompt, **kwargs):
+        self.calls.append((prompt, kwargs))
+        payload = json.loads(prompt)
+        cues = [dict(cue, text=f"译文 {cue['id']}") for cue in payload["core_document"]["cues"]]
+        if self.mutate:
+            cues = self.mutate(cues)
+        # Real OpenAI-compatible providers may omit the redundant schema field.
+        output = cues if self.list_root else {"cues": cues}
+        return CompletionResponse(json.dumps(output, ensure_ascii=False), "remote", "model", {}, "stop")
+
+
+def _profile_config(*, max_cues=2, max_chars=100_000):
+    return {
+        "llm": {
+            "fallback_chain": ["remote"],
+            "profiles": {
+                "remote": {
+                    "provider": "openai-completions",
+                    "max_cues_per_request": max_cues,
+                    "max_request_chars": max_chars,
+                    "max_output_tokens": 1024,
+                }
+            },
+        }
+    }
+
+
+def test_chunked_translation_preserves_manifest_and_uses_read_only_context():
+    completion = ChunkEchoCompletion()
+    service = AdvancedPipelineService(_profile_config(), None, completion)
+    source = document_from_segments(
+        [SubtitleSegment(index, index, index + 0.8, f"原文 {index}", "ja") for index in range(1, 6)]
+    )
+
+    result = service.translate(source, content_profile="jav", source_stage="basic")
+
+    assert result.completion_requests == 3
+    assert result.provider_attempts == 3
+    assert [cue["id"] for cue in result.document["cues"]] == [1, 2, 3, 4, 5]
+    assert [cue["start_ms"] for cue in result.document["cues"]] == [1000, 2000, 3000, 4000, 5000]
+    assert len(completion.calls) == 3
+    for index, (prompt, options) in enumerate(completion.calls, start=1):
+        payload = json.loads(prompt)
+        assert payload["chunk"]["index"] == index
+        assert payload["chunk"]["count"] == 3
+        assert len(payload["core_document"]["cues"]) <= 2
+        assert len(payload["context_before"]) <= 3
+        assert len(payload["context_after"]) <= 3
+        assert "only the text field" in options["system_prompt"]
+        assert options["thinking"] is None
+        assert options["reasoning_effort"] is None
+        assert options["max_tokens"] is None
+
+
+def test_chunked_translation_accepts_a_bare_cues_array_after_manifest_validation():
+    service = AdvancedPipelineService(_profile_config(), None, ChunkEchoCompletion(list_root=True))
+    source = document_from_segments(
+        [SubtitleSegment(index, index, index + 0.8, f"原文 {index}", "ja") for index in range(1, 3)]
+    )
+
+    result = service.translate(source, content_profile="jav", source_stage="basic")
+
+    assert [cue["id"] for cue in result.document["cues"]] == [1, 2]
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda cues: [cues[0], dict(cues[1], id=cues[0]["id"])],
+        lambda cues: list(reversed(cues)),
+        lambda cues: [dict(cue, start_ms=cue["start_ms"] + 1) for cue in cues],
+        lambda cues: cues[:-1],
+    ],
+)
+def test_chunked_translation_rejects_manifest_changes_before_local_renumbering(mutate):
+    service = AdvancedPipelineService(_profile_config(), None, ChunkEchoCompletion(mutate))
+    source = document_from_segments(
+        [SubtitleSegment(index, index, index + 0.8, f"原文 {index}", "ja") for index in range(1, 3)]
+    )
+
+    with pytest.raises(CompletionValidationError):
+        service.translate(source, content_profile="jav", source_stage="basic")
+
+
+def test_translation_character_budget_counts_system_prompt_and_glossary():
+    completion = ChunkEchoCompletion()
+    service = AdvancedPipelineService(_profile_config(max_cues=5, max_chars=4_096), None, completion)
+    source = document_from_segments(
+        [SubtitleSegment(index, index, index + 0.8, f"原文 {index}", "ja") for index in range(1, 6)]
+    )
+
+    result = service.translate(
+        source,
+        content_profile="jav",
+        source_stage="basic",
+        glossary={"术语": "译法" * 1_500},
+    )
+
+    assert result.completion_requests > 1
+    assert all(len(prompt) + len(options["system_prompt"]) <= 4_096 for prompt, options in completion.calls)
+
+
+def test_advanced_correction_rejects_oversized_whole_document_before_completion():
+    completion = ChunkEchoCompletion()
+    service = AdvancedPipelineService(_profile_config(max_cues=50, max_chars=4_096), None, completion)
+    oversized = document_from_segments([SubtitleSegment(1, 0, 1, "原文" * 3_000, "ja")])
+    tracks = [
+        AdvancedInputTrack(f"track-{index}", f"preset-{index}", "asr", "model", "ja", oversized)
+        for index in range(1, 4)
+    ]
+
+    with pytest.raises(ProviderUnavailableError, match="三轨整片校正请求超过"):
+        service.correct(tracks, language="ja", content_profile="jav")
+
+    assert completion.calls == []
+
+
+def test_single_cue_over_character_limit_fails_before_completion_after_context_is_removed():
+    completion = ChunkEchoCompletion()
+    service = AdvancedPipelineService(_profile_config(max_cues=1, max_chars=4_096), None, completion)
+    source = document_from_segments([SubtitleSegment(1, 0, 1, "原文" * 3_000, "ja")])
+
+    with pytest.raises(ProviderUnavailableError, match="第 1 条字幕"):
+        service.translate(source, content_profile="jav", source_stage="basic")
+
+    assert completion.calls == []

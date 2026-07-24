@@ -727,7 +727,8 @@ class TaskService:
         )
         pipeline_summary = {
             "schema_version": self.advanced_pipeline.config.schema_version,
-            "completion_requests": 2,
+            "completion_requests": corrected.completion_requests + translated.completion_requests,
+            "provider_attempts": corrected.provider_attempts + translated.provider_attempts,
             "candidates": candidate_artifacts,
             "correction": {
                 "provider": corrected.provider,
@@ -736,6 +737,9 @@ class TaskService:
                 "json": str(corrected_json_path),
                 "srt": str(original_path),
                 "cue_count": len(corrected.segments),
+                "completion_requests": corrected.completion_requests,
+                "provider_attempts": corrected.provider_attempts,
+                "attempts": list(corrected.attempts),
             },
             "translation": {
                 "provider": translated.provider,
@@ -744,6 +748,9 @@ class TaskService:
                 "json": str(translated_json_path),
                 "srt": str(output_path),
                 "cue_count": len(translated.segments),
+                "completion_requests": translated.completion_requests,
+                "provider_attempts": translated.provider_attempts,
+                "attempts": list(translated.attempts),
             },
         }
         return TaskResult(
@@ -963,7 +970,12 @@ class TaskService:
         if self.json_pipeline is None:
             raise RuntimeError("整片 JSON 翻译管线未初始化")
         callbacks.on_stage(TaskStage.TRANSLATING, "正在进行整片 DeepSeek 翻译")
-        callbacks.on_progress(50, 0, "正在提交完整字幕 JSON", {"total_segments": len(segments)})
+        callbacks.on_progress(
+            50,
+            0,
+            "正在提交字幕 JSON（按服务限制自动分段）",
+            {"total_segments": len(segments)},
+        )
         translated = self.json_pipeline.translate(
             source_document,
             content_profile=self.content_profile,
@@ -1001,7 +1013,8 @@ class TaskService:
             input_type,
             callbacks,
         )
-        pipeline_summary["completion_requests"] = 1
+        pipeline_summary["completion_requests"] = translated.completion_requests
+        pipeline_summary["provider_attempts"] = translated.provider_attempts
         pipeline_summary["translation"] = {
             "provider": translated.provider,
             "model": translated.model,
@@ -1009,6 +1022,9 @@ class TaskService:
             "json": str(translated_json_path),
             "srt": str(output_path),
             "cue_count": len(translated.segments),
+            "completion_requests": translated.completion_requests,
+            "provider_attempts": translated.provider_attempts,
+            "attempts": list(translated.attempts),
         }
         callbacks.on_stage(TaskStage.FINISHED, "任务完成")
         callbacks.on_progress(
