@@ -50,6 +50,20 @@ def test_public_artifact_validator_rejects_absolute_windows_paths(tmp_path) -> N
     assert errors == ["absolute Windows path: MODELS.txt"]
 
 
+def test_public_artifact_validator_allows_only_public_ui_path_examples(tmp_path) -> None:
+    bundle = tmp_path / "frontend" / "assets" / "index.js"
+    bundle.parent.mkdir(parents=True)
+    bundle.write_text(
+        r'const file = "E:\\媒体\\video.mp4"; const directory = "E:\\媒体目录";',
+        encoding="utf-8",
+    )
+
+    assert validate(tmp_path) == []
+
+    bundle.write_text(bundle.read_text(encoding="utf-8") + r' const leaked = "C:\\private\\file.mp4";', encoding="utf-8")
+    assert validate(tmp_path) == ["absolute Windows path: frontend/assets/index.js"]
+
+
 def test_public_artifact_validator_ignores_standard_library_path_examples(tmp_path) -> None:
     runtime_doc = tmp_path / "embedded-python" / "Lib" / "pathlib.py"
     runtime_doc.parent.mkdir(parents=True)
