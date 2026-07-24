@@ -1,4 +1,5 @@
 {
+  "config_version": 2,
   "theme": "system",
   "workflow": {
     "mode": "basic"
@@ -11,21 +12,31 @@
     ],
     "profiles": {
       "deepseek_flash": {
+        "display_name": "DeepSeek Flash",
         "provider": "openai-completions",
         "api": "openai-completions",
         "model_id": "deepseek-v4-flash",
         "api_key": "",
+        "api_key_env": "",
         "base_url": "https://api.deepseek.com",
+        "auth_mode": "bearer",
+        "allow_insecure_http": false,
+        "request_retries": 2,
         "region": "",
         "thinking": "disabled",
         "reasoning_effort": "",
         "timeout": 180
       },
       "local_ct2_nllb": {
+        "display_name": "NLLB 200 CT2",
         "provider": "local_ct2",
         "model_id": "nllb-200-distilled-600m-ct2",
         "api_key": "",
+        "api_key_env": "",
         "base_url": "",
+        "auth_mode": "none",
+        "allow_insecure_http": false,
+        "request_retries": 0,
         "region": "",
         "timeout": 60
       }

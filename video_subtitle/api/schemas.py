@@ -18,7 +18,7 @@ class CreateTaskRequest(BaseModel):
     asr_engine: str | None = None
     asr_model: str | None = None
     translation_profile: str | None = None
-    fallback_chain: list[str] = Field(default_factory=list)
+    fallback_chain: list[str] | None = None
     workflow_mode: Literal["basic", "advanced"] | None = None
     content_profile: Literal["general", "jav"] = "general"
     glossary: dict[str, str] = Field(default_factory=dict)
@@ -101,3 +101,7 @@ class ChainRequest(BaseModel):
 class TestLLMRequest(BaseModel):
     profile: dict[str, Any] | None = None
     text: str = "测试连接"
+
+
+class ConnectionTestRequest(BaseModel):
+    acknowledge_cost: bool = False

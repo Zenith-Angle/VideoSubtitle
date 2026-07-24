@@ -99,8 +99,14 @@ export interface LlmProfile {
   provider: "local_ct2" | "openai_compatible" | "openai-completions" | string;
   api?: string;
   model?: string;
-  api_key?: string;
+  /** Omitted retains the saved credential; null or an empty string clears it. */
+  api_key?: string | null;
   api_key_configured?: boolean;
+  credential_source?: "config" | "environment" | "none";
+  auth_mode?: "bearer" | "none";
+  allow_insecure_http?: boolean;
+  api_key_env?: string;
+  request_retries?: number;
   base_url?: string;
   region?: string;
   thinking?: "enabled" | "disabled" | "";
@@ -112,6 +118,17 @@ export interface LlmProfile {
   timeout?: number;
   system_prompt?: string;
   enabled: boolean;
+}
+
+export interface LlmProfileTestResponse {
+  ok: boolean;
+  validation: string;
+  message: string;
+  latency_ms?: number;
+  provider?: string;
+  model?: string;
+  request_sent: boolean;
+  cost_risk: boolean;
 }
 
 export interface AsrSettings {

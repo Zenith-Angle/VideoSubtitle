@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+import httpx
 
 from video_subtitle.infra.completion_clients import (
     CompletionResponse,
@@ -10,6 +11,7 @@ from video_subtitle.infra.completion_clients import (
     build_completion_client,
 )
 from video_subtitle.infra.errors import ProviderUnavailableError
+from video_subtitle.infra.remote_transport import RemoteTransport, RemoteTransportConfig
 
 
 def test_build_completion_skips_translation_only_profiles_without_key_leak() -> None:
@@ -55,16 +57,65 @@ def test_build_completion_skips_openai_profile_without_api_key() -> None:
     assert any("缺少 api_key" in warning for warning in warnings)
 
 
-def test_openai_completion_returns_raw_text_and_redacts_http_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    class Response:
-        def raise_for_status(self) -> None:
-            raise RuntimeError("Bearer sk-test should not be emitted")
+def test_build_completion_supports_no_auth_and_environment_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_COMPAT_KEY", "environment-key")
+    client = build_completion_client(
+        {
+            "llm": {
+                "fallback_chain": ["no_auth", "from_env"],
+                "profiles": {
+                    "no_auth": {"provider": "openai", "base_url": "https://local.example.test", "model": "m", "auth_mode": "none"},
+                    "from_env": {
+                        "provider": "openai",
+                        "base_url": "https://api.example.test",
+                        "model": "m",
+                        "api_key": "configured-key",
+                        "api_key_env": "OPENAI_COMPAT_KEY",
+                    },
+                },
+            }
+        }
+    )
+    assert [item.config.auth_mode for item in client.clients] == ["none", "bearer"]
+    assert client.clients[0].config.api_key == ""
+    assert client.clients[1].config.api_key == "environment-key"
 
-        def json(self):
-            return {}
 
-    monkeypatch.setattr("video_subtitle.infra.completion_clients.httpx.post", lambda *args, **kwargs: Response())
-    client = OpenAICompatibleCompletionClient(OpenAICompletionConfig("http://llm", "sk-test", "model"))
+def test_environment_key_reference_does_not_fall_back_to_stored_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MISSING_REMOTE_KEY", raising=False)
+    warnings: list[str] = []
+
+    client = build_completion_client(
+        {
+            "llm": {
+                "fallback_chain": ["remote"],
+                "profiles": {
+                    "remote": {
+                        "provider": "openai-completions",
+                        "base_url": "https://api.example.test",
+                        "model": "m",
+                        "api_key": "legacy-stored-key",
+                        "api_key_env": "MISSING_REMOTE_KEY",
+                    }
+                },
+            }
+        },
+        warnings,
+    )
+
+    assert client.clients == []
+    assert any("缺少 api_key" in warning for warning in warnings)
+    assert "legacy-stored-key" not in " ".join(warnings)
+
+
+def test_openai_completion_returns_raw_text_and_redacts_http_error() -> None:
+    transport = RemoteTransport(
+        RemoteTransportConfig("https://llm.example.test", "sk-test", "model"),
+        transport=httpx.MockTransport(lambda request: httpx.Response(500, text="Bearer sk-test should not be emitted")),
+    )
+    client = OpenAICompatibleCompletionClient(
+        OpenAICompletionConfig("https://llm.example.test", "sk-test", "model"), remote_transport=transport
+    )
     with pytest.raises(ProviderUnavailableError) as exc:
         client.complete("hello")
     assert "sk-test" not in str(exc.value)
@@ -91,22 +142,17 @@ def test_fallback_completion_uses_next_provider() -> None:
     assert [attempt.ok for attempt in client.last_attempts] == [False, True]
 
 
-def test_openai_completion_sends_full_request_overrides_once(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_openai_completion_sends_full_request_overrides_once() -> None:
     captured: list[dict] = []
 
-    class Response:
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self):
+    class Transport:
+        def post_chat_completion(self, payload, *, headers, timeout):
+            captured.append({"json": payload, "headers": headers, "timeout": timeout})
             return {"choices": [{"message": {"content": "{\"changes\":[]}"}, "finish_reason": "stop"}]}
 
-    def post(*args, **kwargs):
-        captured.append(kwargs)
-        return Response()
-
-    monkeypatch.setattr("video_subtitle.infra.completion_clients.httpx.post", post)
-    client = OpenAICompatibleCompletionClient(OpenAICompletionConfig("http://llm", "sk-test", "model"))
+    client = OpenAICompatibleCompletionClient(
+        OpenAICompletionConfig("https://llm.example.test", "sk-test", "model"), remote_transport=Transport()
+    )
     response = client.complete(
         "prompt",
         max_tokens=8192,
@@ -125,15 +171,13 @@ def test_openai_completion_sends_full_request_overrides_once(monkeypatch: pytest
     assert captured[0]["timeout"] == 900
 
 
-def test_openai_completion_rejects_truncated_response(monkeypatch: pytest.MonkeyPatch) -> None:
-    class Response:
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self):
+def test_openai_completion_rejects_truncated_response() -> None:
+    class Transport:
+        def post_chat_completion(self, payload, *, headers, timeout):
             return {"choices": [{"message": {"content": "{}"}, "finish_reason": "length"}]}
 
-    monkeypatch.setattr("video_subtitle.infra.completion_clients.httpx.post", lambda *args, **kwargs: Response())
-    client = OpenAICompatibleCompletionClient(OpenAICompletionConfig("http://llm", "sk-test", "model"))
+    client = OpenAICompatibleCompletionClient(
+        OpenAICompletionConfig("https://llm.example.test", "sk-test", "model"), remote_transport=Transport()
+    )
     with pytest.raises(ProviderUnavailableError, match="finish_reason=length"):
         client.complete("prompt")

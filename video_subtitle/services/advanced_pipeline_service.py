@@ -192,7 +192,9 @@ class AdvancedPipelineService:
             )
             effective = dict(effective) if isinstance(effective, Mapping) else {}
             llm = dict(effective.get("llm") or {})
-            llm["fallback_chain"] = [self.config.profile_id]
+            configured_chain = llm.get("fallback_chain")
+            if not isinstance(configured_chain, list) or not configured_chain:
+                llm["fallback_chain"] = [self.config.profile_id]
             effective["llm"] = llm
             self.completion_client = build_completion_client(effective, self.warnings)
 
@@ -201,7 +203,7 @@ class AdvancedPipelineService:
         if clients is not None and not clients:
             detail = "；".join(self.warnings[:2])
             suffix = f"：{detail}" if detail else ""
-            raise ProviderUnavailableError(f"整片 JSON 管线的 DeepSeek completion profile 不可用{suffix}")
+            raise ProviderUnavailableError(f"整片 JSON 管线的 completion profile 不可用{suffix}")
 
     def correct(
         self,

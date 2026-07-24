@@ -40,9 +40,6 @@ _COMMON_TRANSLATION = {
     "max_retries": 2,
     "concurrency": 1,
     "context_strategy": "off",
-    "primary_profile": DEEPSEEK_PROFILE_ID,
-    "translation_profile": DEEPSEEK_PROFILE_ID,
-    "fallback_chain": [],
     "subtitle_planning": _PLANNING_DISABLED,
 }
 
@@ -53,9 +50,6 @@ _WORKFLOW_TRANSLATION = {
         "segmentation_mode": "basic",
     },
     "advanced": {
-        "primary_profile": DEEPSEEK_PROFILE_ID,
-        "translation_profile": DEEPSEEK_PROFILE_ID,
-        "fallback_chain": [],
         "subtitle_planning": _PLANNING_DISABLED,
     },
 }
@@ -73,14 +67,7 @@ def workflow_config_patch(mode: object) -> dict[str, Any]:
         "json_pipeline": copy.deepcopy(_JSON_PIPELINE[resolved]),
         "translation": copy.deepcopy(_WORKFLOW_TRANSLATION[resolved]),
         "llm": {
-            "fallback_chain": [DEEPSEEK_PROFILE_ID],
             "timeout": 300,
-            "profiles": {
-                DEEPSEEK_PROFILE_ID: {
-                    "thinking": "enabled",
-                    "reasoning_effort": "max",
-                }
-            },
         },
     }
 

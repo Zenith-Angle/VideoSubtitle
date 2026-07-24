@@ -219,14 +219,13 @@ def test_fallback_client_does_not_swallow_interrupts() -> None:
     assert ok.called is False
 
 
-def test_openai_compatible_deepseek_v4_payload_sends_thinking(monkeypatch) -> None:
+def test_openai_compatible_deepseek_v4_payload_sends_thinking() -> None:
     captured: dict[str, object] = {}
 
-    class FakeResponse:
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> dict:
+    class Transport:
+        def post_chat_completion(self, payload, *, timeout):
+            captured["json"] = payload
+            captured["timeout"] = timeout
             return {
                 "choices": [
                     {
@@ -236,47 +235,32 @@ def test_openai_compatible_deepseek_v4_payload_sends_thinking(monkeypatch) -> No
                 ]
             }
 
-    def fake_post(url, headers=None, json=None, timeout=None):
-        captured["url"] = url
-        captured["headers"] = headers
-        captured["json"] = json
-        captured["timeout"] = timeout
-        return FakeResponse()
-
-    monkeypatch.setattr("video_subtitle.infra.translation_clients.httpx.post", fake_post)
     client = OpenAICompatibleClient(
         OpenAICompatibleConfig(
             base_url="https://api.deepseek.com",
             api_key="sk-test",
             model="deepseek-v4-flash",
             thinking="disabled",
-        )
+        ),
+        remote_transport=Transport(),
     )
 
     response = client.translate_batch(TranslationRequest(texts=["hello"]))
 
     assert response.translations == ["你好"]
-    assert captured["url"] == "https://api.deepseek.com/chat/completions"
     assert captured["json"]["model"] == "deepseek-v4-flash"  # type: ignore[index]
     assert captured["json"]["thinking"] == {"type": "disabled"}  # type: ignore[index]
     assert captured["json"]["temperature"] == 0.1  # type: ignore[index]
 
 
-def test_openai_thinking_max_reserves_reasoning_output_budget(monkeypatch) -> None:
+def test_openai_thinking_max_reserves_reasoning_output_budget() -> None:
     captured: dict[str, object] = {}
 
-    class FakeResponse:
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> dict:
+    class Transport:
+        def post_chat_completion(self, payload, *, timeout):
+            captured["json"] = payload
             return {"choices": [{"message": {"content": "1. 你好"}, "finish_reason": "stop"}]}
 
-    def fake_post(url, headers=None, json=None, timeout=None):
-        captured["json"] = json
-        return FakeResponse()
-
-    monkeypatch.setattr("video_subtitle.infra.translation_clients.httpx.post", fake_post)
     client = OpenAICompatibleClient(
         OpenAICompatibleConfig(
             base_url="https://api.deepseek.com",
@@ -284,7 +268,8 @@ def test_openai_thinking_max_reserves_reasoning_output_budget(monkeypatch) -> No
             model="deepseek-v4-flash",
             thinking="enabled",
             reasoning_effort="max",
-        )
+        ),
+        remote_transport=Transport(),
     )
 
     client.translate_batch(TranslationRequest(texts=["hello"]))
@@ -294,12 +279,9 @@ def test_openai_thinking_max_reserves_reasoning_output_budget(monkeypatch) -> No
     assert captured["json"]["reasoning_effort"] == "max"  # type: ignore[index]
 
 
-def test_openai_compatible_rejects_every_non_stop_finish_reason(monkeypatch) -> None:
-    class FakeResponse:
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> dict:
+def test_openai_compatible_rejects_every_non_stop_finish_reason() -> None:
+    class Transport:
+        def post_chat_completion(self, payload, *, timeout):
             return {
                 "model": "deepseek-v4-flash-actual",
                 "choices": [
@@ -310,17 +292,14 @@ def test_openai_compatible_rejects_every_non_stop_finish_reason(monkeypatch) -> 
                 ],
             }
 
-    monkeypatch.setattr(
-        "video_subtitle.infra.translation_clients.httpx.post",
-        lambda *args, **kwargs: FakeResponse(),
-    )
     client = OpenAICompatibleClient(
         OpenAICompatibleConfig(
             base_url="https://api.deepseek.com",
             api_key="test-key",
             model="deepseek-v4-flash",
             thinking="disabled",
-        )
+        ),
+        remote_transport=Transport(),
     )
 
     with pytest.raises(TranslationIntegrityError, match="finish_reason"):

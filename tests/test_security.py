@@ -6,7 +6,6 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from video_subtitle.api.routes.config import API_KEY_MASK
 from video_subtitle.api.security import resolve_session_token
 
 
@@ -95,7 +94,7 @@ def test_websocket_requires_first_frame_authentication(app) -> None:
     assert denied.value.code == 4401
 
 
-def test_config_responses_redact_keys_and_masked_update_preserves_secret(app, config_manager) -> None:
+def test_config_responses_omit_keys_and_roundtrip_preserves_secret(app, config_manager) -> None:
     secret = "unit-test-secret-value"
     config_manager.update(
         {
@@ -116,8 +115,9 @@ def test_config_responses_redact_keys_and_masked_update_preserves_secret(app, co
     payload = response.json()
     assert secret not in json.dumps(payload)
     profile = next(item for item in payload["llm_profiles"] if item["id"] == "deepseek_flash")
-    assert profile["api_key"] == API_KEY_MASK
+    assert "api_key" not in profile
     assert profile["api_key_configured"] is True
+    assert profile["credential_source"] == "config"
 
     saved = client.put("/api/config", json=payload)
     assert saved.status_code == 200

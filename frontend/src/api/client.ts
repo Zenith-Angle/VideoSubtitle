@@ -1,6 +1,7 @@
 import type {
   AppConfig,
   HealthResponse,
+  LlmProfileTestResponse,
   LogEntry,
   ModelStatus,
   SubtitleTaskRequest,
@@ -78,8 +79,11 @@ export const defaultConfig: AppConfig = {
       provider: "openai-completions",
       api: "openai-completions",
       model: "deepseek-v4-flash",
-      api_key: "",
       base_url: "https://api.deepseek.com",
+      auth_mode: "bearer",
+      allow_insecure_http: false,
+      api_key_env: "",
+      request_retries: 2,
       thinking: "disabled",
       reasoning_effort: "",
       timeout: 180,
@@ -90,8 +94,11 @@ export const defaultConfig: AppConfig = {
       name: "NLLB 200 CT2",
       provider: "local_ct2",
       model: "nllb-200-distilled-600m-ct2",
-      api_key: "",
       base_url: "",
+      auth_mode: "none",
+      allow_insecure_http: false,
+      api_key_env: "",
+      request_retries: 0,
       timeout: 180,
       enabled: true,
     },
@@ -275,6 +282,12 @@ export const api = {
     return request<AppConfig>("/api/config", {
       method: "PUT",
       body: JSON.stringify(config),
+    }, backendUrl);
+  },
+  testLlmProfile(profileId: string, backendUrl?: string) {
+    return request<LlmProfileTestResponse>(`/api/config/llm/profiles/${encodeURIComponent(profileId)}/test`, {
+      method: "POST",
+      body: JSON.stringify({ acknowledge_cost: true }),
     }, backendUrl);
   },
   listModels(backendUrl?: string) {

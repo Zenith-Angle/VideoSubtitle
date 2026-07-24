@@ -100,6 +100,25 @@ describe("backend client session", () => {
 
     await expect(api.listTasks()).rejects.toThrow("plain failure");
   });
+
+  it("tests a saved LLM profile with explicit cost acknowledgement", async () => {
+    setSessionToken("t".repeat(32));
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(jsonResponse({
+      ok: true,
+      validation: "passed",
+      message: "连接成功",
+      request_sent: true,
+      cost_risk: true,
+      latency_ms: 123,
+    }));
+
+    await api.testLlmProfile("remote / profile", "http://127.0.0.1:18923");
+
+    expect(fetchMock.mock.calls[0][0]).toBe("http://127.0.0.1:18923/api/config/llm/profiles/remote%20%2F%20profile/test");
+    const init = fetchMock.mock.calls[0][1];
+    expect(init?.method).toBe("POST");
+    expect(init?.body).toBe(JSON.stringify({ acknowledge_cost: true }));
+  });
 });
 
 describe("task response normalization", () => {

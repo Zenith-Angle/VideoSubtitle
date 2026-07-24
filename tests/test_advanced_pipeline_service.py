@@ -159,7 +159,7 @@ def test_cancel_before_translation_prevents_second_completion():
     assert len(completion.calls) == 1
 
 
-def test_profile_id_selects_the_only_completion_profile(monkeypatch):
+def test_existing_completion_chain_takes_priority_over_legacy_profile_id(monkeypatch):
     captured = {}
     completion = CompletionSequence([])
 
@@ -174,6 +174,26 @@ def test_profile_id_selects_the_only_completion_profile(monkeypatch):
 
     AdvancedPipelineService(
         {"llm": {"fallback_chain": ["wrong"], "profiles": {"custom": {"model": "m"}}}},
+        {"profile_id": "custom"},
+    )
+
+    assert captured["llm"]["fallback_chain"] == ["wrong"]
+
+
+def test_profile_id_is_used_when_completion_chain_is_empty(monkeypatch):
+    captured = {}
+
+    def fake_build(config, warnings):
+        captured.update(config)
+        return CompletionSequence([])
+
+    monkeypatch.setattr(
+        "video_subtitle.services.advanced_pipeline_service.build_completion_client",
+        fake_build,
+    )
+
+    AdvancedPipelineService(
+        {"llm": {"fallback_chain": [], "profiles": {"custom": {"model": "m"}}}},
         {"profile_id": "custom"},
     )
 

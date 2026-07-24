@@ -5,6 +5,8 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
+
 from video_subtitle.domain.enums import InputType, TaskStage, TaskStatus
 from video_subtitle.domain.models import TaskResult
 from video_subtitle.services.task_service import ManagedTask, TaskRegistry, TaskService
@@ -214,6 +216,26 @@ def test_task_pause_keeps_worker_alive_until_resume(monkeypatch, config_manager,
 def test_task_snapshot_contains_effective_options_and_frontend_fields(config_manager, tmp_path) -> None:
     source = tmp_path / "movie_JP.srt"
     source.write_text("", encoding="utf-8")
+    config_manager.update(
+        {
+            "llm": {
+                "profiles": {
+                    "demo": {
+                        "provider": "openai-completions",
+                        "base_url": "https://example.invalid/v1",
+                        "model_id": "demo-model",
+                        "api_key": "test-key",
+                    },
+                    "backup": {
+                        "provider": "openai-completions",
+                        "base_url": "https://backup.invalid/v1",
+                        "model_id": "backup-model",
+                        "api_key": "test-key",
+                    },
+                }
+            }
+        }
+    )
     registry = TaskRegistry(config_manager)
     task = registry.create(
         source,
@@ -232,8 +254,8 @@ def test_task_snapshot_contains_effective_options_and_frontend_fields(config_man
     snapshot = task.snapshot()
     assert snapshot["task_id"] == task.task_id
     assert snapshot["target_language"] == "en"
-    assert snapshot["translation_profile"] == "deepseek_flash"
-    assert snapshot["fallback_chain"] == []
+    assert snapshot["translation_profile"] == "demo"
+    assert snapshot["fallback_chain"] == ["backup"]
     assert snapshot["workflow_mode"] == "basic"
     assert snapshot["content_profile"] == "jav"
     assert task.config_snapshot["content_profile"] == "jav"
@@ -254,6 +276,26 @@ def test_advanced_workflow_forces_two_pass_json_policy(monkeypatch, config_manag
     monkeypatch.setattr("video_subtitle.services.task_service.TaskService.run_subtitle", fake_run_subtitle)
     source = tmp_path / "movie_JP.srt"
     source.write_text("", encoding="utf-8")
+    config_manager.update(
+        {
+            "llm": {
+                "profiles": {
+                    "custom": {
+                        "provider": "openai-completions",
+                        "base_url": "https://example.invalid/v1",
+                        "model_id": "custom-model",
+                        "api_key": "test-key",
+                    },
+                    "local": {
+                        "provider": "openai-completions",
+                        "base_url": "https://fallback.invalid/v1",
+                        "model_id": "fallback-model",
+                        "api_key": "test-key",
+                    },
+                }
+            }
+        }
+    )
 
     task = TaskRegistry(config_manager).create(
         source,
@@ -274,12 +316,35 @@ def test_advanced_workflow_forces_two_pass_json_policy(monkeypatch, config_manag
     assert cfg["json_pipeline"]["correction_enabled"] is True
     assert cfg["json_pipeline"]["max_tokens"] == 262144
     assert len(cfg["json_pipeline"]["tracks"]) == 3
-    assert cfg["llm"]["fallback_chain"] == ["deepseek_flash"]
-    assert cfg["llm"]["profiles"]["deepseek_flash"]["thinking"] == "enabled"
-    assert cfg["llm"]["profiles"]["deepseek_flash"]["reasoning_effort"] == "max"
+    assert cfg["llm"]["fallback_chain"] == ["custom", "local"]
+    assert cfg["json_pipeline"]["profile_id"] == "custom"
     assert cfg["content_profile"] == "jav"
     assert task.content_profile == "jav"
-    assert task.translation_profile == "deepseek_flash"
+    assert task.translation_profile == "custom"
+    assert task.fallback_chain == ["local"]
+
+
+@pytest.mark.parametrize(
+    "primary,fallback,error",
+    [
+        ("local_ct2_nllb", [], "不支持"),
+        ("deepseek_flash", ["deepseek_flash"], "重复"),
+        ("deepseek_flash", ["missing"], "不存在"),
+    ],
+)
+def test_task_override_rejects_invalid_completion_chain(
+    config_manager, tmp_path, primary, fallback, error
+) -> None:
+    source = tmp_path / "movie.srt"
+    source.write_text("", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=error):
+        TaskRegistry(config_manager).create(
+            source,
+            InputType.SUBTITLE,
+            translation_profile=primary,
+            fallback_chain=fallback,
+        )
 
 
 def test_advanced_workflow_preserves_configured_user_prompts(config_manager) -> None:

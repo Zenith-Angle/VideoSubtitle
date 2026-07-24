@@ -27,7 +27,7 @@ def _version_values() -> dict[str, str]:
     python_init = (ROOT / "video_subtitle" / "__init__.py").read_text(encoding="utf-8")
     python_version = re.search(r'^__version__\s*=\s*"([^"]+)"', python_init, flags=re.MULTILINE)
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    readme_version = re.search(r'当前公开版本：`([^`]+)`', readme)
+    readme_version = re.search(r'当前(?:开发|公开)版本：`([^`]+)`', readme)
     if not cargo_lock_version or not python_version or not readme_version:
         raise ValueError("Runtime or release-note version is missing")
     return {

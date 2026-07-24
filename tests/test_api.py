@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 from video_subtitle.api.routes.config import from_frontend_config, to_frontend_config
 
@@ -18,7 +20,7 @@ def test_health_config_and_models(app) -> None:
     health = client.get("/api/health").json()
     assert health["status"] == "online"
     assert health["legacy_status"] == "ok"
-    assert health["version"] == "0.1.3"
+    assert health["version"] == "0.1.4"
     cfg = client.get("/api/config").json()
     assert cfg["asr"]["preset"] == "sensevoice-optimized"
     assert cfg["asr"]["engine"] == "sensevoice"
@@ -95,8 +97,28 @@ def test_uploaded_task_has_single_owner_and_downloadable_artifacts(app, monkeypa
 def test_config_chain_api(app) -> None:
     client = authenticated_client(app)
     response = client.put("/api/config/llm/chain", json={"chain": ["deepseek_flash", "local_ct2_nllb"]})
-    assert response.status_code == 200
-    assert client.get("/api/config/llm/chain").json()["chain"] == ["deepseek_flash", "local_ct2_nllb"]
+    assert response.status_code == 400
+    assert "不支持" in response.json()["detail"]
+    assert client.get("/api/config/llm/chain").json()["chain"] == ["deepseek_flash"]
+
+
+@pytest.mark.parametrize(
+    "primary,fallback",
+    [
+        ("missing", []),
+        ("deepseek_flash", ["deepseek_flash"]),
+        ("local_ct2_nllb", []),
+    ],
+)
+def test_full_config_update_rejects_invalid_completion_chain(app, primary, fallback) -> None:
+    client = authenticated_client(app)
+
+    response = client.put(
+        "/api/config",
+        json={"translation": {"primary_profile": primary, "fallback_chain": fallback}},
+    )
+
+    assert response.status_code == 400
 
 
 def test_profile_connection_check_does_not_claim_network_success(app) -> None:
@@ -107,6 +129,128 @@ def test_profile_connection_check_does_not_claim_network_success(app) -> None:
     assert response.status_code == 200
     assert response.json()["ok"] is False
     assert response.json()["validation"] == "format_only"
+    assert response.json()["request_sent"] is False
+    assert response.json()["cost_risk"] is True
+
+
+def test_profile_connection_check_runs_one_real_probe_after_cost_ack(app, config_manager, monkeypatch) -> None:
+    import video_subtitle.api.routes.config as config_route
+
+    captured = {}
+
+    class FakeTransport:
+        def __init__(self, config):
+            captured["config"] = config
+
+        def probe_chat_completion(self):
+            captured["calls"] = captured.get("calls", 0) + 1
+            return {"choices": [{"message": {"content": "OK"}}]}
+
+    monkeypatch.setenv("TEST_REMOTE_API_KEY", "environment-secret")
+    monkeypatch.setattr(config_route, "RemoteTransport", FakeTransport)
+    config_manager.upsert_profile(
+        "remote",
+        {
+            "provider": "openai-completions",
+            "model_id": "model-1",
+            "base_url": "https://gateway.example.test/vendor/v1",
+            "api_key": "stored-secret",
+            "api_key_env": "TEST_REMOTE_API_KEY",
+            "auth_mode": "bearer",
+            "request_retries": 5,
+        },
+    )
+
+    response = authenticated_client(app).post(
+        "/api/config/llm/profiles/remote/test",
+        json={"acknowledge_cost": True},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+    assert response.json()["request_sent"] is True
+    assert captured["calls"] == 1
+    assert captured["config"].api_key == "environment-secret"
+    assert captured["config"].request_retries == 0
+
+
+def test_config_api_rejects_unsafe_remote_url_without_persisting(app, config_manager) -> None:
+    client = authenticated_client(app)
+    before = config_manager.get()
+    payload = client.get("/api/config").json()
+    payload["llm_profiles"].append(
+        {
+            "id": "unsafe",
+            "name": "unsafe",
+            "provider": "openai-completions",
+            "model": "model",
+            "base_url": "http://api.example.test/v1",
+            "auth_mode": "none",
+            "enabled": False,
+        }
+    )
+
+    response = client.put("/api/config", json=payload)
+
+    assert response.status_code == 400
+    assert "HTTPS" in response.json()["detail"]
+    assert config_manager.get() == before
+
+
+def test_profile_api_key_patch_has_preserve_clear_and_replace_states() -> None:
+    existing = {
+        "llm": {
+            "profiles": {
+                "remote": {
+                    "provider": "openai-completions",
+                    "model_id": "model",
+                    "base_url": "https://example.invalid/v1",
+                    "api_key": "old-secret",
+                }
+            }
+        }
+    }
+
+    def converted(api_key_marker=...):
+        profile = {
+            "id": "remote",
+            "provider": "openai-completions",
+            "model": "model",
+            "base_url": "https://example.invalid/v1",
+        }
+        if api_key_marker is not ...:
+            profile["api_key"] = api_key_marker
+        return from_frontend_config({"llm_profiles": [profile]}, existing)["llm"]["profiles"]["remote"]
+
+    assert converted()["api_key"] == "old-secret"
+    assert converted("********")["api_key"] == "old-secret"
+    assert converted(None)["api_key"] == ""
+    assert converted("")["api_key"] == ""
+    assert converted("new-secret")["api_key"] == "new-secret"
+
+
+def test_profile_display_name_round_trips_separately_from_stable_id() -> None:
+    backend = from_frontend_config(
+        {
+            "llm_profiles": [
+                {
+                    "id": "stable-id",
+                    "name": "Local Gateway",
+                    "provider": "openai-completions",
+                    "model": "model",
+                    "base_url": "https://gateway.example.test/v1",
+                    "auth_mode": "none",
+                }
+            ],
+            "translation": {"primary_profile": "stable-id", "fallback_chain": []},
+        }
+    )
+
+    frontend = to_frontend_config(backend)
+
+    assert backend["llm"]["profiles"]["stable-id"]["display_name"] == "Local Gateway"
+    assert frontend["llm_profiles"][0]["id"] == "stable-id"
+    assert frontend["llm_profiles"][0]["name"] == "Local Gateway"
 
 
 def test_clear_logs_truncates_backend_logs(app, config_manager) -> None:
@@ -191,7 +335,11 @@ def test_frontend_config_merges_primary_and_fallback_chain() -> None:
 
     backend_cfg = from_frontend_config(frontend_cfg)
 
-    assert backend_cfg["llm"]["fallback_chain"] == ["deepseek_flash", "local_ct2_nllb"]
+    assert backend_cfg["llm"]["fallback_chain"] == [
+        "deepseek_flash",
+        "local_ct2_nllb",
+        "deepseek_flash",
+    ]
     assert backend_cfg["translation"]["enabled"] is False
     assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["api"] == "openai-completions"
     assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["thinking"] == "disabled"
@@ -199,6 +347,33 @@ def test_frontend_config_merges_primary_and_fallback_chain() -> None:
     assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["temperature"] == 0.2
     assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["top_p"] == 0.8
     assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["think"] is False
+
+
+def test_public_config_never_exposes_credentials_embedded_in_url() -> None:
+    cfg = {
+        "llm": {
+            "timeout": 60,
+            "fallback_chain": ["remote"],
+            "profiles": {
+                "remote": {
+                    "provider": "openai-completions",
+                    "model_id": "model",
+                    "base_url": "https://user:secret@example.test/v1",
+                    "api_key": "another-secret",
+                }
+            },
+        },
+        "translation": {},
+        "asr": {},
+        "paths": {},
+    }
+
+    public = to_frontend_config(cfg)
+    serialized = json.dumps(public)
+
+    assert public["llm_profiles"][0]["base_url"] == ""
+    assert public["llm"]["profiles"]["remote"]["base_url"] == ""
+    assert "secret" not in serialized
 
 
 def test_frontend_config_preserves_subtitle_planning_options() -> None:

@@ -8,12 +8,14 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+import os
 import re
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import httpx
 
 from .errors import ProviderUnavailableError, TranslationInterrupted
+from .remote_transport import RemoteTransport, RemoteTransportConfig, RemoteTransportError
 
 
 InterruptChecker = Callable[[], None]
@@ -76,13 +78,33 @@ class OpenAICompletionConfig:
     thinking: str = ""
     reasoning_effort: str = ""
     extra_headers: Mapping[str, str] = field(default_factory=dict)
+    auth_mode: Literal["bearer", "none"] = "bearer"
+    allow_insecure_http: bool = False
+    request_retries: int = 2
 
 
 class OpenAICompatibleCompletionClient:
     name = "openai_compatible"
 
-    def __init__(self, config: OpenAICompletionConfig) -> None:
+    def __init__(self, config: OpenAICompletionConfig, *, remote_transport: RemoteTransport | None = None) -> None:
         self.config = config
+        self._remote_transport = remote_transport
+
+    def _transport(self) -> RemoteTransport:
+        if self._remote_transport is not None:
+            return self._remote_transport
+        self._remote_transport = RemoteTransport(
+            RemoteTransportConfig(
+                base_url=self.config.base_url,
+                api_key=self.config.api_key,
+                model=self.config.model,
+                auth_mode=self.config.auth_mode,
+                allow_insecure_http=self.config.allow_insecure_http,
+                timeout=self.config.timeout,
+                request_retries=self.config.request_retries,
+            )
+        )
+        return self._remote_transport
 
     def complete(
         self,
@@ -97,13 +119,13 @@ class OpenAICompatibleCompletionClient:
         reasoning_effort: str | None = None,
     ) -> CompletionResponse:
         _check_interrupt(check_interrupt)
-        if not self.config.api_key:
+        if self.config.auth_mode == "bearer" and not self.config.api_key:
             raise ProviderUnavailableError("openai_compatible 缺少 api_key")
         messages: list[dict[str, str]] = []
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})
-        headers = {"Authorization": f"Bearer {self.config.api_key}", **dict(self.config.extra_headers)}
+        headers = dict(self.config.extra_headers)
         if self.config.organization:
             headers.setdefault("OpenAI-Organization", self.config.organization)
         payload: dict[str, Any] = {
@@ -122,15 +144,12 @@ class OpenAICompatibleCompletionClient:
         if response_format is not None:
             payload["response_format"] = dict(response_format)
         try:
-            response = httpx.post(
-                f"{self.config.base_url.rstrip('/')}/chat/completions",
+            data = self._transport().post_chat_completion(
+                payload,
                 headers=headers,
-                json=payload,
                 timeout=timeout or self.config.timeout,
             )
-            response.raise_for_status()
-            data = response.json()
-        except Exception as exc:
+        except RemoteTransportError as exc:
             raise ProviderUnavailableError(_safe_error(self.name, exc)) from exc
         choices = data.get("choices") if isinstance(data, dict) else None
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
@@ -320,8 +339,13 @@ def build_completion_client(config_manager_or_config: Any, warnings: list[str] |
                     raise ValueError("缺少 model")
                 clients.append(OllamaCompletionClient(OllamaCompletionConfig(model=model, base_url=str(profile.get("base_url") or "http://127.0.0.1:11434"), timeout=float(profile.get("timeout") or llm.get("timeout") or 180))))
             elif provider in SUPPORTED_PROVIDERS:
-                api_key = str(profile.get("api_key") or "")
-                if not api_key:
+                auth_mode = str(profile.get("auth_mode") or "bearer")
+                if auth_mode not in {"bearer", "none"}:
+                    raise ValueError("auth_mode 必须为 bearer 或 none")
+                configured_key = str(profile.get("api_key") or "")
+                env_name = str(profile.get("api_key_env") or "").strip()
+                api_key = os.environ.get(env_name, "") if env_name else configured_key
+                if auth_mode == "bearer" and not api_key:
                     raise ValueError("缺少 api_key")
                 clients.append(OpenAICompatibleCompletionClient(OpenAICompletionConfig(
                     base_url=str(profile.get("base_url") or ""),
@@ -330,6 +354,9 @@ def build_completion_client(config_manager_or_config: Any, warnings: list[str] |
                     timeout=float(profile.get("timeout") or llm.get("timeout") or 180),
                     thinking=str(profile.get("thinking") or ""),
                     reasoning_effort=str(profile.get("reasoning_effort") or ""),
+                    auth_mode=auth_mode,  # type: ignore[arg-type]
+                    allow_insecure_http=bool(profile.get("allow_insecure_http", False)),
+                    request_retries=int(profile.get("request_retries", 2)),
                 )))
             else:
                 warnings.append(f"completion 不支持 provider={provider or '<empty>'}（profile={name}），已跳过")

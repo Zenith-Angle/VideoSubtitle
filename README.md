@@ -21,7 +21,7 @@ VideoSubtitle 是一个本地优先的字幕生成与翻译桌面工作台。它
 - **可选翻译**：可关闭“是否翻译”，只生成整理后的原文字幕。
 - **多翻译 Profile**：支持主翻译与 fallback 链，LLM Profile 单独保存生效。
 - **本地配置安全边界**：本机 `release/config.json` 可保留 API Key；公开发布包不会复制该文件。
-- **会话隔离与密钥脱敏**：REST/WS 使用进程级会话，配置读取只返回密钥掩码。
+- **会话隔离与密钥脱敏**：REST/WS 使用进程级会话，配置读取只返回凭据是否已配置及其来源。
 
 ## Tech Stack
 
@@ -184,7 +184,7 @@ release/config.json
 - `.env*`、`models/`、`release/embedded-python/`、`cache/`、`logs/`、`.tmp-tests/`、`artifacts/` 默认被忽略。
 - 对外发布包前，应使用 `build_public_release.ps1` 生成独立目录，并检查 `RUNTIME-NOTICE.txt`。
 - 默认配置中的 API Key 为空，公开仓库不包含个人凭证。
-- 配置读取接口只返回 API Key 掩码；未修改的掩码在保存时会保留本机真实密钥。
+- 配置读取与导出接口不返回 API Key；保存时省略 Key 表示保留，空值表示明确清除。
 
 ## Supported Inputs
 
@@ -208,6 +208,23 @@ release/config.json
 - **最终发布**：视频任务只把完成后的精确同名 `.srt` 原子发布到源视频旁；未知或被用户修改的同名目标不会被静默覆盖。
 
 全文 LLM 请求可能包含完整字幕文本。需要完全本地处理时，应关闭远程翻译，或配置本地兼容的 completion 服务。
+
+## Remote Translation Profiles
+
+设置页可以维护多组 OpenAI Chat Completions 兼容的远程翻译 Profile，并选择主 Profile 与有序备用链。每个 Profile 支持自定义：
+
+- API 根地址（Base URL），例如 `https://api.example.com/v1`；不要填写完整的 `/chat/completions` 地址。
+- 模型 ID（Model Name）。
+- Bearer API Key，或无需鉴权的本地兼容服务。
+- API Key 环境变量名、请求超时、网络重试次数、Thinking 和 Reasoning 参数。
+
+主/备用链只接受当前统一 JSON 管线可执行的 OpenAI-compatible Profile。内置 `local_ct2_nllb` 仍可用于旧本地翻译路径，但不会被静默加入或跳过于该远程链路。
+
+公网地址必须使用 HTTPS。HTTP 只允许显式开启后的 `localhost`、loopback IP 或 `host.docker.internal`；远程请求不会跟随重定向。Base URL 中的 `/v1` 等子路径会原样保留，应用只在末尾追加 `/chat/completions`。
+
+更推荐在启动应用前设置环境变量，并在 Profile 中只保存变量名。直接输入 API Key 是为了兼容 0.1.x 配置，会以明文写入本机 `config.json`，当前版本不提供 Keychain 加密存储。读取配置、导出配置和错误响应不会返回真实 Key。
+
+“测试连接（可能计费）”会向已保存的单个 Profile 发送一次固定短请求，不会发送字幕内容，也不会尝试备用链。该请求仍可能被 provider 计费。
 
 ## Development
 
@@ -268,7 +285,18 @@ The public package is written only under `artifacts/`; local `config.json`, cach
 
 ## Release Notes
 
-当前公开版本：`0.1.3`
+当前开发版本：`0.1.4`（尚未发布）
+
+最新公开版本：[`v0.1.3`](https://github.com/Zenith-Angle/VideoSubtitle/releases/tag/v0.1.3)
+
+### 0.1.4（开发中）
+
+- 新增可自定义 Base URL、API Key、环境变量引用和 Model Name 的远程翻译 Profile。
+- 新增主 Profile 与有序 fallback 配置，基础和进阶任务都会冻结并使用实际选定链路。
+- 新增显式计费提示的真实连接测试，以及禁止重定向、HTTPS/本机 HTTP 门禁和有限网络重试。
+- 配置格式升级到 v2；旧配置迁移前自动保留 `.pre-v2.bak`，且不删除已有凭据。
+
+### 0.1.3
 
 - 支持常见音频格式直接输入。
 - 支持 `.m4s` 音频任务推断。

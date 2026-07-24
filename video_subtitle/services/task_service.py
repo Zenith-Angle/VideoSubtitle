@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from video_subtitle.config.manager import ConfigManager
+from video_subtitle.config.manager import ConfigManager, REMOTE_PROVIDERS
 from video_subtitle.config.content_profiles import normalize_content_profile
 from video_subtitle.config.workflows import DEEPSEEK_PROFILE_ID, normalize_workflow_mode, workflow_config_patch
 from video_subtitle.domain.enums import InputType, TaskStage, TaskStatus
@@ -1060,14 +1060,62 @@ class TaskRegistry:
         workflow_mode: str | None = None,
         content_profile: str = "general",
     ) -> ManagedTask:
-        configured_mode = self.config.get().get("workflow", {}).get("mode", "basic")
+        current_config = self.config.get()
+        configured_mode = current_config.get("workflow", {}).get("mode", "basic")
         effective_mode = normalize_workflow_mode(workflow_mode, default=normalize_workflow_mode(configured_mode))
         effective_content_profile = normalize_content_profile(content_profile)
         effective_output_dir = Path(output_dir) if output_dir else None
+        profiles = current_config.get("llm", {}).get("profiles", {})
+        if not isinstance(profiles, dict):
+            profiles = {}
+        configured_chain = current_config.get("llm", {}).get("fallback_chain", [])
+        if not isinstance(configured_chain, list):
+            configured_chain = []
+        configured_chain = [str(item) for item in configured_chain if str(item) in profiles]
+        configured_primary = str(current_config.get("translation", {}).get("primary_profile") or "")
+        effective_primary = str(
+            translation_profile
+            or (configured_chain[0] if configured_chain else configured_primary)
+            or DEEPSEEK_PROFILE_ID
+        )
+        if effective_primary not in profiles:
+            raise ValueError(f"翻译 Profile 不存在: {effective_primary}")
+        primary_profile = profiles[effective_primary]
+        primary_provider = str(
+            primary_profile.get("provider") or primary_profile.get("api") or ""
+        ).lower()
+        if primary_provider not in REMOTE_PROVIDERS:
+            raise ValueError(f"当前统一 JSON 翻译链路不支持 Profile: {effective_primary}")
+        requested_fallback = (
+            list(fallback_chain)
+            if fallback_chain is not None
+            else [item for item in configured_chain if item != effective_primary]
+        )
+        requested_ids = [str(item) for item in requested_fallback]
+        if effective_primary in requested_ids or len(requested_ids) != len(set(requested_ids)):
+            raise ValueError("翻译链路不能包含重复 Profile")
+        effective_fallback: list[str] = []
+        for profile_id in requested_ids:
+            if profile_id not in profiles:
+                raise ValueError(f"Fallback Profile 不存在: {profile_id}")
+            profile = profiles[profile_id]
+            provider = str(profile.get("provider") or profile.get("api") or "").lower()
+            if provider not in REMOTE_PROVIDERS:
+                raise ValueError(f"当前统一 JSON 翻译链路不支持 Profile: {profile_id}")
+            effective_fallback.append(profile_id)
         task_config_patch = workflow_config_patch(effective_mode)
         task_config_patch["content_profile"] = effective_content_profile
         task_config_patch["output_dir"] = str(effective_output_dir) if effective_output_dir else None
-        task_config_patch["translation"]["target_language"] = target_language
+        task_config_patch["translation"].update(
+            {
+                "target_language": target_language,
+                "primary_profile": effective_primary,
+                "translation_profile": effective_primary,
+                "fallback_chain": effective_fallback,
+            }
+        )
+        task_config_patch["llm"]["fallback_chain"] = [effective_primary, *effective_fallback]
+        task_config_patch["json_pipeline"]["profile_id"] = effective_primary
         if upload_id is not None:
             task_config_patch["upload_id"] = upload_id
         task = ManagedTask(
@@ -1076,8 +1124,8 @@ class TaskRegistry:
             input_type,
             output_dir=effective_output_dir,
             target_language=target_language,
-            translation_profile=DEEPSEEK_PROFILE_ID,
-            fallback_chain=[],
+            translation_profile=effective_primary,
+            fallback_chain=effective_fallback,
             workflow_mode=effective_mode,
             content_profile=effective_content_profile,
             config_snapshot=copy.deepcopy(task_config_patch),
