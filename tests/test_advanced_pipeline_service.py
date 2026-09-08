@@ -269,19 +269,20 @@ def test_chunked_translation_rejects_manifest_changes_before_local_renumbering(m
 def test_translation_character_budget_counts_system_prompt_and_glossary():
     completion = ChunkEchoCompletion()
     service = AdvancedPipelineService(_profile_config(max_cues=5, max_chars=4_096), None, completion)
+    service.max_request_chars = len(service._chunk_system_prompt("jav")) + 1400
     source = document_from_segments(
-        [SubtitleSegment(index, index, index + 0.8, f"原文 {index}", "ja") for index in range(1, 6)]
+        [SubtitleSegment(index, index, index + 0.8, f"原文 {index}" * 30, "ja") for index in range(1, 6)]
     )
 
     result = service.translate(
         source,
         content_profile="jav",
         source_stage="basic",
-        glossary={"术语": "译法" * 1_080},
+        glossary={"术语": "译法" * 200},
     )
 
     assert result.completion_requests > 1
-    assert all(len(prompt) + len(options["system_prompt"]) <= 4_096 for prompt, options in completion.calls)
+    assert all(len(prompt) + len(options["system_prompt"]) <= service.max_request_chars for prompt, options in completion.calls)
 
 
 def test_advanced_correction_rejects_oversized_whole_document_before_completion():

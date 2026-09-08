@@ -315,6 +315,7 @@ def test_thinking_truncation_recovers_once_without_changing_saved_budget():
     assert 'reasoning_effort' not in transport.payloads[1]
     assert transport.payloads[2]['thinking'] == {'type': 'disabled'}
     assert config.thinking == 'enabled'
+    assert chain.usage_totals['completion_tokens'] == 8192
 
 
 def test_unavailable_fallback_does_not_hide_repairable_primary_output():

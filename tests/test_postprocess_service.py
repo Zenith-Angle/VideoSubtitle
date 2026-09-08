@@ -23,6 +23,8 @@ class EchoTranslation:
     def complete(self, prompt, **kwargs):
         self.calls += 1
         payload = json.loads(prompt)
+        if payload["task"] == "subtitle_translation_review":
+            return CompletionResponse('{"edits": [], "audio_recheck_ids": []}', "echo", "model", {}, "stop")
         cues = [dict(cue, text=f"中文 {cue['id']}") for cue in payload["core_document"]["cues"]]
         return CompletionResponse(json.dumps({"cues": cues}, ensure_ascii=False), "echo", "model", {}, "stop")
 
@@ -67,7 +69,7 @@ def test_reprocess_existing_json_never_changes_source_and_publishes_exact_video_
     )
 
     assert result.cue_count == 3
-    assert result.completion_requests == 2
+    assert result.completion_requests == 4
     assert result.corrected_json == ""
     assert result.source_unchanged is True
     assert Path(result.published_srt) == media.with_suffix(".srt")
@@ -171,10 +173,10 @@ def test_reprocess_uses_direct_translation_and_saved_quality_settings(tmp_path):
             requests.append((json.loads(prompt), kwargs))
             return super().complete(prompt, **kwargs)
     result = reprocess_translation_from_json(manager, source_json=source, media_path=media, profile_id="remote", completion_client=Capture())
-    assert [p["task"] for p, _ in requests] == ["subtitle_translation_chunk"]
+    assert [p["task"] for p, _ in requests] == ["subtitle_translation_chunk", "subtitle_translation_review"]
     assert all(p["glossary"] == {"Atlas": "阿特拉斯"} for p, _ in requests)
-    assert "Keep speech natural." in requests[-1][1]["system_prompt"]
-    assert result.completion_requests == 1
+    assert "Keep speech natural." in requests[0][1]["system_prompt"]
+    assert result.completion_requests == 2
 
 
 def test_reprocess_rejects_correction_output_collision_before_request(tmp_path):

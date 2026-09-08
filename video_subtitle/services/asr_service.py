@@ -33,17 +33,45 @@ class ASRService:
             asr_config_override=asr_config_override,
         )
         asr_config = {**self.config.get().get("asr", {}), **(asr_config_override or {})}
-        return [
-            SubtitleSegment(
-                index=index,
-                start=item.start,
-                end=item.end,
-                text=item.text,
-                language=transcript.language or asr_config.get("language") or "auto",
-            )
-            for index, item in enumerate(transcript.segments, start=1)
-            if item.text.strip()
-        ]
+        language = transcript.language or asr_config.get("language") or "auto"
+        result = []
+        for item in transcript.segments:
+            if item.words:
+                group = []
+                def flush(count=None):
+                    if not group:
+                        return
+                    selected = group[:count] if count else group[:]
+                    text = "".join(str(w["word"]) for w in selected).strip()
+                    start = max(item.start, float(selected[0]["start"]))
+                    end = min(item.end, float(selected[-1]["end"]))
+                    if text and end > start:
+                        result.append(SubtitleSegment(len(result) + 1, start, end, text, language))
+                    del group[:len(selected)]
+                for word in item.words:
+                    if group and float(word["start"]) - float(group[-1]["end"]) > .65:
+                        flush()
+                    if group and (float(word["end"]) - float(group[0]["start"]) > 7
+                                  or sum(len(str(w["word"])) for w in group) > 90):
+                        boundaries = [i + 1 for i, w in enumerate(group)
+                                      if re.search(r"[,.!?;:，。！？；：][\"'’”)]*$", str(w["word"]))]
+                        flush(boundaries[-1] if boundaries else None)
+                        if group and float(word["end"]) - float(group[0]["start"]) > 7:
+                            flush()
+                    group.append(word)
+                    if (float(word["end"]) - float(group[0]["start"]) >= 2.5
+                            and re.search(r"[.!?。！？][\"'’”)]*$", str(word["word"]))):
+                        flush()
+                flush()
+            elif item.text.strip():
+                result.append(SubtitleSegment(len(result) + 1, item.start, item.end, item.text, language))
+        # Isolated one-word replies need enough display time, without overlapping
+        # the next utterance or extending beyond the media.
+        for index, segment in enumerate(result):
+            limit = result[index + 1].start if index + 1 < len(result) else transcript.duration
+            if limit is not None and segment.end - segment.start < .5:
+                segment.end = max(segment.end, min(segment.start + .5, limit))
+        return result
 
     def transcribe_transcript(
         self,

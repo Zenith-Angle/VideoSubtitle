@@ -20,10 +20,10 @@ def test_health_config_and_models(app) -> None:
     health = client.get("/api/health").json()
     assert health["status"] == "online"
     assert health["legacy_status"] == "ok"
-    assert health["version"] == "0.2.1"
+    assert health["version"] == "0.2.2"
     cfg = client.get("/api/config").json()
-    assert cfg["asr"]["preset"] == "sensevoice-optimized"
-    assert cfg["asr"]["engine"] == "sensevoice"
+    assert cfg["asr"]["preset"] == "large-v3-turbo"
+    assert cfg["asr"]["engine"] == "faster-whisper"
     assert cfg["workflow"]["mode"] == "single_track"
     models = client.get("/api/models").json()
     assert any(item["key"] == "large-v3-turbo" for item in models)

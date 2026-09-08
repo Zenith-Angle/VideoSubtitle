@@ -105,7 +105,7 @@ def _is_deepseek_profile(profile: object) -> bool:
 
 def _normalize_deepseek_profile(profile: object, fallback: dict[str, Any]) -> dict[str, Any]:
     normalized = copy.deepcopy(profile) if isinstance(profile, dict) else {}
-    fallback_model = str(fallback.get("model_id") or "deepseek-v4-flash")
+    fallback_model = str(fallback.get("model_id") or "deepseek-v4.1-flash-expires-on-0910")
     model = str(normalized.get("model_id") or normalized.get("model") or "").strip()
     if not model:
         model = fallback_model

@@ -15,7 +15,7 @@
         "display_name": "DeepSeek Flash",
         "provider": "openai-completions",
         "api": "openai-completions",
-        "model_id": "deepseek-v4-flash",
+        "model_id": "deepseek-v4.1-flash-expires-on-0910",
         "model_name": "DeepSeek V4 Flash",
         "api_key": "",
         "api_key_env": "",
@@ -48,10 +48,10 @@
     }
   },
   "asr": {
-    "preset": "sensevoice-optimized",
-    "asr_preset": "sensevoice-optimized",
-    "engine": "sensevoice",
-    "model": "sensevoice",
+    "preset": "large-v3-turbo",
+    "asr_preset": "large-v3-turbo",
+    "engine": "faster-whisper",
+    "model": "large-v3-turbo",
     "device": "auto",
     "compute_type": "int8",
     "language": "auto",
@@ -81,7 +81,7 @@
     "max_retries": 2,
     "concurrency": 1,
     "max_chars_per_line": 100,
-    "batch_file_concurrency": 2,
+    "batch_file_concurrency": 1,
     "context_strategy": "off",
     "auto_performance": true,
     "segmentation_mode": "basic",
@@ -102,9 +102,10 @@
       "max_window_cues": 40,
       "merge_candidate_gap_cues": 6
     },
-    "context_cues": 4,
+    "context_cues": 8,
     "instructions": "",
-    "glossary": {}
+    "glossary": {},
+    "quality_review": true
   },
   "paths": {
     "ffmpeg_path": "",

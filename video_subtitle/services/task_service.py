@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+from video_subtitle.utils.file_utils import atomic_write_text
+
 import logging
 import copy
+import hashlib
+import json
 import inspect
 import threading
 import time
@@ -20,6 +24,7 @@ from video_subtitle.infra.model_assets import asr_config_for_preset, resolve_asr
 from video_subtitle.services.advanced_pipeline_service import (
     JsonSubtitlePipelineService,
     document_from_segments,
+    parse_document,
     document_json,
 )
 from video_subtitle.services.asr_service import ASRService
@@ -521,15 +526,35 @@ class TaskService:
                 self._pause_gate(callbacks)
                 callbacks.on_progress(15 + round(30 * max(0, min(100, pct)) / 100), pct, detail, extra)
 
-            segments = self.asr.transcribe(
-                audio_path,
-                report_asr_progress,
-                asr_config_override=self.asr_config_override,
-            )
-            self._pause_gate(callbacks)
+            layout = self._layout_for(media_path, callbacks)
+            with media_path.open("rb") as handle:
+                source_hash = hashlib.file_digest(handle, "sha256").hexdigest()
+            speech_identity = json.dumps(["word-timed-speech-v3", source_hash,
+                self._translation_config.get().get("asr", {})], sort_keys=True, default=str)
+            speech_key = hashlib.sha256(speech_identity.encode()).hexdigest()
+            speech_cache = layout.publish_dir.parent / "speech-cache" / (speech_key + ".json")
+            segments = None
+            if speech_cache.is_file():
+                try:
+                    cached = json.loads(speech_cache.read_text(encoding="utf-8"))
+                    _, restored = parse_document(cached["document"], language=cached["language"])
+                    payload_hash = hashlib.sha256(document_json(cached["document"]).encode()).hexdigest()
+                    if payload_hash == cached["document_sha256"]:
+                        segments = list(restored)
+                        callbacks.on_progress(45, 100, "已恢复完整识别进度", {"total_segments": len(segments)})
+                except (OSError, ValueError, KeyError, TypeError):
+                    logger.warning("ASR checkpoint failed validation; recognizing the full source again")
+            if segments is None:
+                segments = self.asr.transcribe(audio_path, report_asr_progress,
+                                               asr_config_override=self.asr_config_override)
+                self._pause_gate(callbacks)
+                segments = self._arrange_segments(segments)
+                document = document_from_segments(segments)
+                speech_cache.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_text(speech_cache, json.dumps({"document": document,
+                    "language": segments[0].language if segments else "auto",
+                    "document_sha256": hashlib.sha256(document_json(document).encode()).hexdigest()}, ensure_ascii=False))
             language = segments[0].language if segments else "auto"
-            segments = self._arrange_segments(segments)
-            language = segments[0].language if segments else language
             layout = self._layout_for(media_path, callbacks)
             original_path = original_srt_path(media_path, language, output_dir=layout.run_dir)
             callbacks.on_stage(TaskStage.WRITING_ORIGINAL, "正在写入原文字幕")
@@ -551,9 +576,11 @@ class TaskService:
                 callbacks,
                 started,
                 original_path,
+                audio_path=audio_path,
             )
             return result
         finally:
+            self.asr.release_all()
             if not self._translation_config.get().get("paths", {}).get("keep_temp_audio") and audio_path.exists():
                 audio_path.unlink(missing_ok=True)
 
@@ -601,6 +628,32 @@ class TaskService:
             cleaned_path,
         )
 
+    def _recheck_audio(self, audio_path: Path, cues, source_lang: str, callbacks):
+        """Re-listen only to requested cue intervals using the same local model and audio track."""
+        import soundfile as sf
+        import tempfile
+        restored = {}
+        with sf.SoundFile(str(audio_path)) as audio:
+            for cue in cues[:6]:
+                self._pause_gate(callbacks)
+                start = max(0, cue["start_ms"] / 1000 - 2)
+                end = min(len(audio) / audio.samplerate, cue["end_ms"] / 1000 + 2)
+                if end - start > 30:
+                    continue
+                audio.seek(int(start * audio.samplerate))
+                samples = audio.read(int((end - start) * audio.samplerate), dtype="float32")
+                with tempfile.TemporaryDirectory(prefix="videosubtitle-relisten-") as directory:
+                    clip = Path(directory) / "cue.wav"
+                    sf.write(str(clip), samples, audio.samplerate)
+                    transcript = self.asr.transcribe_transcript(clip,
+                        asr_config_override={**(self.asr_config_override or {}), "language": source_lang})
+                    words = [word for segment in transcript.segments for word in segment.words
+                        if cue["start_ms"] / 1000 - .2 <= start + (word["start"] + word["end"]) / 2 <= cue["end_ms"] / 1000 + .2]
+                    text = "".join(str(w["word"]) for w in words).strip()
+                    if text:
+                        restored[cue["id"]] = text
+        return restored
+
     def _translate_source_document(
         self,
         segments: list[SubtitleSegment],
@@ -611,6 +664,7 @@ class TaskService:
         callbacks: TaskCallbacks,
         started: float,
         original_path: Path,
+        audio_path: Path | None = None,
     ) -> TaskResult:
         selected_asr_model = self._selected_asr_model() if input_type in {"video", "audio"} else None
         source_document = document_from_segments(segments)
@@ -676,18 +730,15 @@ class TaskService:
             target_language=self.target_language,
             source_stage="source",
             checkpoint_dir=self._layout_for(source_path, callbacks).publish_dir.parent / "translation-cache",
+            on_activity=lambda text: callbacks.on_stage(TaskStage.TRANSLATING, text),
+            recheck_audio=(lambda cues: self._recheck_audio(audio_path, cues, source_lang, callbacks)) if audio_path else None,
             check_interrupt=lambda: self._pause_gate(callbacks),
             on_chunk_complete=lambda done, total: callbacks.on_progress(
                 45 + round(45 * done / total), round(100 * done / total),
-                f"字幕翻译 {done}/{total}",
+                f"字幕翻译与审校 {done}/{total}",
+                {"translated_count": done, "total_segments": total},
             ),
         )
-        review_ids = [cue["id"] for cue in translated.document["cues"] if "[听不清]" in cue["text"]]
-        pipeline_summary["review_cue_ids"] = review_ids
-        if review_ids:
-            self.json_pipeline.warnings.append(
-                f"{len(review_ids)} 条字幕存在无法可靠理解的识别片段，译文已标记 [听不清]，请对照原音复核。"
-            )
         self._selected_translation_identity = translated.model
         self._pause_gate(callbacks)
         layout = self._layout_for(source_path, callbacks)
@@ -717,6 +768,15 @@ class TaskService:
             input_type,
             callbacks,
         )
+        audit_path = layout.run_dir / "translation_audit.json"
+        atomic_write_text(audit_path, json.dumps(getattr(self.json_pipeline, "review_changes", []), ensure_ascii=False, indent=2))
+        pipeline_summary["quality"] = {
+            "audit_path": str(audit_path),
+            "automatic_review": bool(getattr(self.json_pipeline, "quality_review", False)),
+            "edited_cue_count": len(getattr(self.json_pipeline, "edited_cue_ids", [])),
+            "audio_recheck_count": getattr(self.json_pipeline, "audio_recheck_count", 0),
+            "usage_tokens": dict(getattr(getattr(self.json_pipeline, "completion_client", None), "usage_totals", {})),
+        }
         pipeline_summary["completion_requests"] = translated.completion_requests
         pipeline_summary["provider_attempts"] = translated.provider_attempts
         pipeline_summary["translation"] = {

@@ -14,9 +14,9 @@ def test_default_config_uses_project_models(config_manager: ConfigManager) -> No
     cfg = config_manager.get()
     assert cfg["paths"]["model_dir"] == "models"
     assert config_manager.model_dir() == config_manager.paths.app_root / "models"
-    assert cfg["asr"]["preset"] == "sensevoice-optimized"
-    assert cfg["asr"]["engine"] == "sensevoice"
-    assert cfg["asr"]["model"] == "sensevoice"
+    assert cfg["asr"]["preset"] == "large-v3-turbo"
+    assert cfg["asr"]["engine"] == "faster-whisper"
+    assert cfg["asr"]["model"] == "large-v3-turbo"
     assert cfg["asr"]["language"] == "auto"
     assert cfg["workflow"]["mode"] == "single_track"
     assert cfg["llm"]["fallback_chain"] == ["deepseek_flash"]

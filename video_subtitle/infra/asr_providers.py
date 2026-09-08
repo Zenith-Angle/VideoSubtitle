@@ -231,6 +231,29 @@ def _split_audio_for_progress(audio: Path, chunk_seconds: float) -> list[tuple[P
         return [(audio, 0.0, duration, False)]
 
 
+def _iter_asr_windows(audio: Path, chunk_seconds: float = 300):
+    """Read one bounded WAV window at a time; overlap is context, core ownership is unique."""
+    try:
+        import soundfile as sf
+        reader = sf.SoundFile(str(audio))
+    except Exception:
+        yield audio, 0.0, 0.0, _probe_audio_duration(audio) or float("inf")
+        return
+    with reader:
+        rate = reader.samplerate
+        total = len(reader)
+        step = max(rate, int(min(600, max(30, chunk_seconds)) * rate))
+        overlap = int(2 * rate)
+        for core in range(0, total, step):
+            left, right = max(0, core - overlap), min(total, core + step + overlap)
+            reader.seek(left)
+            data = reader.read(right - left, dtype="float32", always_2d=True)
+            with tempfile.TemporaryDirectory(prefix="videosubtitle-whisper-") as directory:
+                path = Path(directory) / "window.wav"
+                sf.write(str(path), data, rate)
+                yield path, left / rate, core / rate, min(total, core + step) / rate
+
+
 def _patch_torchaudio_for_whisperx() -> None:
     """兼容新版 torchaudio 移除 AudioMetaData 后 WhisperX 的旧导入路径。"""
 
@@ -291,51 +314,59 @@ class FasterWhisperProvider(AsrProvider):
         if not audio.exists():
             raise ProviderError(f"音频文件不存在：{audio}")
         model = self._load_model(options)
-        segments_iter, info = model.transcribe(
-            str(audio),
-            language=options.language,
-            beam_size=options.beam_size,
-            vad_filter=options.vad_filter,
-            **options.extra,
-        )
-        duration = float(getattr(info, "duration", None) or 0)
+        extra = dict(options.extra)
+        chunk_seconds = float(extra.pop("progress_chunk_seconds", 300))
+        extra.setdefault("word_timestamps", True)
+        extra.setdefault("condition_on_previous_text", False)
+        extra.setdefault("hallucination_silence_threshold", 2.0)
+        extra.setdefault("vad_parameters", {"min_silence_duration_ms": 500, "speech_pad_ms": 300})
+        duration = _probe_audio_duration(audio) or 0.0
         segments: list[AsrSegment] = []
-        last_reported = -1
-        for item in segments_iter:
-            segment = AsrSegment(
-                start=float(item.start),
-                end=float(item.end),
-                text=str(item.text).strip(),
-                confidence=getattr(item, "avg_logprob", None),
-                words=[getattr(word, "__dict__", {}) for word in (getattr(item, "words", None) or [])],
-            )
-            segments.append(segment)
-            if options.progress_callback and duration > 0:
-                # faster-whisper 是生成器，按已输出片段的结束时间近似反映“当前音频已识别到哪里”。
-                pct = max(1, min(99, int(segment.end / duration * 100)))
-                if pct > last_reported:
-                    last_reported = pct
-                    options.progress_callback(
-                        pct,
-                        f"已识别到 {segment.end:.1f}/{duration:.1f} 秒",
-                        {"processed_seconds": segment.end, "duration_seconds": duration},
-                    )
+        language = options.language
+        language_probability = None
+        windows = 0
+        for path, offset, core_start, core_end in _iter_asr_windows(audio, chunk_seconds):
+            if options.progress_callback:
+                options.progress_callback(int(100 * core_start / duration) if duration else 0,
+                                          f"识别 {core_start:.1f}/{duration:.1f} 秒", None)
+            iterator, info = model.transcribe(str(path), language=language,
+                beam_size=options.beam_size, vad_filter=options.vad_filter, **extra)
+            if not language:
+                language = getattr(info, "language", None)
+                language_probability = getattr(info, "language_probability", None)
+            if not duration:
+                duration = float(getattr(info, "duration", 0) or 0)
+                core_end = duration
+            for item in iterator:
+                words = []
+                for word in (getattr(item, "words", None) or []):
+                    start, end = float(word.start) + offset, float(word.end) + offset
+                    if core_start <= (start + end) / 2 < core_end:
+                        words.append({"start": start, "end": end, "word": str(word.word),
+                                      "probability": float(word.probability)})
+                if getattr(item, "words", None):
+                    if not words:
+                        continue
+                    start, end = words[0]["start"], words[-1]["end"]
+                    text = "".join(word["word"] for word in words).strip()
+                else:
+                    start, end = float(item.start) + offset, float(item.end) + offset
+                    if not core_start <= (start + end) / 2 < core_end:
+                        continue
+                    text = str(item.text).strip()
+                if text and end > start:
+                    segments.append(AsrSegment(max(core_start, start), min(core_end, end), text,
+                                               getattr(item, "avg_logprob", None), words))
+            windows += 1
+            if options.progress_callback:
+                options.progress_callback(min(99, int(core_end / duration * 100)) if duration else 99,
+                    f"已处理 {core_end:.1f}/{duration:.1f} 秒",
+                    {"processed_seconds": core_end, "duration_seconds": duration})
         if options.progress_callback:
-            options.progress_callback(
-                100,
-                f"识别完成，共 {len(segments)} 条",
-                {"processed_seconds": duration or None, "duration_seconds": duration or None},
-            )
-        return AsrTranscript(
-            language=getattr(info, "language", None),
-            duration=getattr(info, "duration", None),
-            segments=segments,
-            provider=self.name,
-            model_name=options.model_name,
-            metadata={
-                "language_probability": getattr(info, "language_probability", None),
-            },
-        )
+            options.progress_callback(100, f"识别完成，共 {len(segments)} 条",
+                {"processed_seconds": duration, "duration_seconds": duration})
+        return AsrTranscript(language, duration, segments, self.name, options.model_name,
+                             {"language_probability": language_probability, "audio_windows": windows})
 
     def close(self) -> None:
         self._models.clear()

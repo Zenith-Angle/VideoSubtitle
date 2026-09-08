@@ -811,7 +811,7 @@ function ServiceDialog({
                   onChange={(event) =>
                     updateDraft({ model: event.target.value })
                   }
-                  placeholder="deepseek-v4-flash"
+                  placeholder="deepseek-v4.1-flash-expires-on-0910"
                 />
               </label>
               <label className="field service-url-field">

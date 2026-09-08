@@ -102,6 +102,7 @@ class OpenAICompatibleCompletionClient:
         self.config = config
         self.profile_id = config.profile_id
         self._remote_transport = remote_transport
+        self.usage_totals: dict[str, int] = {}
 
     def _transport(self) -> RemoteTransport:
         if self._remote_transport is not None:
@@ -185,6 +186,11 @@ class OpenAICompatibleCompletionClient:
             )
         except RemoteTransportError as exc:
             raise ProviderUnavailableError(_safe_error(self.name, exc)) from exc
+        usage = data.get("usage", {}) if isinstance(data, dict) else {}
+        if isinstance(usage, dict):
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens"):
+                if isinstance(usage.get(key), int) and usage[key] >= 0:
+                    self.usage_totals[key] = self.usage_totals.get(key, 0) + usage[key]
         choices = data.get("choices") if isinstance(data, dict) else None
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
             raise ProviderUnavailableError(f"{self.name} 返回缺少 choices")
@@ -291,6 +297,14 @@ class FallbackCompletionClient:
         self.clients = list(clients)
         self.warnings = warnings if warnings is not None else []
         self.last_attempts: list[CompletionAttempt] = []
+
+    @property
+    def usage_totals(self) -> dict[str, int]:
+        totals: dict[str, int] = {}
+        for client in self.clients:
+            for key, value in getattr(client, "usage_totals", {}).items():
+                totals[key] = totals.get(key, 0) + value
+        return totals
 
     def complete(
         self,
