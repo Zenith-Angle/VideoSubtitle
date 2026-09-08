@@ -16,7 +16,7 @@ import type {
 
 const DEFAULT_BACKEND_URL = "http://127.0.0.1:18923";
 const SESSION_HEADER = "X-VideoSubtitle-Token";
-const DEFAULT_WORKFLOW_MODE = "basic" as const;
+const DEFAULT_WORKFLOW_MODE = "single_track" as const;
 let sessionToken = "";
 
 export class ApiError extends Error {
@@ -49,6 +49,9 @@ export const defaultConfig: AppConfig = {
   },
   translation: {
     enabled: true,
+    context_cues: 4,
+    instructions: "",
+    glossary: {},
     source_language: "auto",
     target_language: "zh",
     primary_profile: "deepseek_flash",
@@ -346,7 +349,7 @@ export function mergeConfig(remote?: AppConfigPatch): AppConfig {
   }
 
   const asrPreset = inferAsrPreset(remote.asr);
-  const workflowMode = remote.workflow?.mode === "advanced" ? "advanced" : "basic";
+  const workflowMode = "single_track";
 
   return {
     ...defaultConfig,

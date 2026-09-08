@@ -1,32 +1,15 @@
 from __future__ import annotations
 
-from video_subtitle.config.workflows import workflow_config_patch, workflow_translation_settings
+import pytest
+from video_subtitle.config.workflows import normalize_workflow_mode, workflow_config_patch
 
-
-def test_basic_workflow_does_not_override_the_selected_provider_chain() -> None:
-    patch = workflow_config_patch("basic")
-    translation = patch["translation"]
-
-    assert patch["workflow"]["mode"] == "basic"
-    assert "fallback_chain" not in patch["llm"]
-    assert "translation_profile" not in translation
-    assert "profiles" not in patch["llm"]
-    assert translation["segmentation_mode"] == "basic"
-    assert translation["style"] == "natural_subtitle"
-    assert translation["subtitle_planning"]["enabled"] is False
-    assert patch["json_pipeline"] == {"mode": "basic", "correction_enabled": False}
-    assert patch["llm"]["timeout"] == 300
-
-
-def test_advanced_workflow_is_two_whole_document_calls_without_provider_override() -> None:
-    patch = workflow_config_patch("advanced")
-    translation = workflow_translation_settings("advanced")
-    pipeline = patch["json_pipeline"]
-
-    assert "fallback_chain" not in translation
-    assert translation["subtitle_planning"]["enabled"] is False
-    assert translation["subtitle_planning"]["preprocess_enabled"] is False
-    assert translation["subtitle_planning"]["postprocess_enabled"] is False
-    assert pipeline["mode"] == "advanced"
-    assert pipeline["correction_enabled"] is True
-    assert "tracks" not in pipeline
+@pytest.mark.parametrize("mode", [None, "single_track", "basic", "advanced"])
+def test_one_workflow_preserves_provider_quality_settings(mode):
+    assert normalize_workflow_mode(mode) == "single_track"
+    patch = workflow_config_patch(mode)
+    assert patch["workflow"]["mode"] == "single_track"
+    assert patch["json_pipeline"] == {"mode": "single_track", "correction_enabled": True}
+    assert patch["llm"] == {}
+    assert "tracks" not in patch["json_pipeline"]
+    assert set(patch["translation"]) == {"subtitle_planning"}
+    assert all(not enabled for enabled in patch["translation"]["subtitle_planning"].values())

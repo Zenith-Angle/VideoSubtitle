@@ -17,9 +17,11 @@ VideoSubtitle 是一个本地优先的字幕生成与翻译桌面工作台。它
 - **多输入格式**：支持视频、音频、SRT 字幕和批量目录任务。
 - **常见音频直输**：支持 `mp3`、`wav`、`m4a`、`m4s`、`aac`、`flac`、`ogg`、`opus`、`wma`、`aiff`、`aif`。
 - **统一 ASR 链路**：音视频通过 `ffmpeg` 转为 16k mono wav，再进入 ASR。
-- **单轨识别与上下文翻译**：音视频仅运行所选 ASR 一次；基础模式直接翻译，进阶模式先纠正同一份原文再翻译。两阶段均按服务限制分段并保留时间轴。
+- **单轨识别与上下文翻译**：只保留单音轨翻译一种工作流；音视频仅运行所选 ASR 一次，随后对同一份原文进行语境纠正与翻译，SRT 跳过识别。
 - **可选翻译**：可关闭“是否翻译”，只生成整理后的原文字幕。
-- **多翻译 Profile**：支持主翻译与 fallback 链，LLM Profile 单独保存生效。
+- **全新字幕工作室**：工作台、任务与结果、翻译服务、处理偏好四个页面，支持深色与窄窗口布局。
+- **质量控制**：可设置相邻上下文、翻译要求和术语表，纠正与翻译均校验字幕条数、顺序和时间轴。
+- **独立服务库**：服务编辑抽屉、连接验证、首选与有序备用、请求与输出预算，密钥操作显式保存。
 - **本地配置安全边界**：本机 `release/config.json` 可保留 API Key；公开发布包不会复制该文件。
 - **会话隔离与密钥脱敏**：REST/WS 使用进程级会话，配置读取只返回凭据是否已配置及其来源。
 
@@ -32,7 +34,7 @@ VideoSubtitle 是一个本地优先的字幕生成与翻译桌面工作台。它
 | Backend API | Python 3.12+, FastAPI, Uvicorn, Pydantic |
 | ASR providers | faster-whisper, FunASR / SenseVoice, WhisperX |
 | Media processing | ffmpeg / ffprobe |
-| Translation | OpenAI-compatible completions, local CTranslate2 / NLLB, fallback translation clients |
+| Translation | OpenAI-compatible JSON completions, ordered fallback services |
 | Packaging | Tauri bundle, PowerShell release scripts, embedded Python runtime |
 | Tests | pytest, TypeScript typecheck |
 
@@ -104,16 +106,25 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_release.ps1 
 
 `-SkipInstall` 是本机快速构建：它先检查并复用已有 `release/embedded-python`，即使同时传入 `-Force` 也不会清空其依赖；不会自动补齐缺失的 Python DLL、标准库或 provider 依赖。公共包会写入 `RUNTIME-NOTICE.txt` 标明 `embedded` 或 `thin-local`；只有前者才包含完整 Python 标准运行时。模型资产和可选 ASR provider 仍需单独准备。Tauri 生成的 MSI/NSIS 仅证明桌面壳完成构建，不等同于已经验证离线自包含安装。
 
+### Desktop Shortcut
+
+本机桌面入口可使用以下脚本配置。脚本会识别 OneDrive 重定向的桌面、备份已有快捷方式，并统一程序路径、工作目录和独立 ICO：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install_local_shortcut.ps1
+```
+
+图标同时覆盖桌面 EXE、桌面快捷方式、标题栏和浏览器页签。旧快捷方式备份位于 `%LOCALAPPDATA%\VideoSubtitle\shortcut-backups`；本机服务与密钥仍保存在 `release/config.json`。
+
 ## How To Use
 
-1. 打开桌面应用或访问后端托管的前端页面。
-2. 在任务创建区域选择输入类型：视频、音频、字幕或批量。
-3. 桌面端拖入或选择输入路径；外部 UI 通过本机路径浏览器选择，或直接填写后端所在本机的完整路径。
-4. 在配置页选择 ASR Preset、源语言、目标语言和是否翻译。
-5. 在“翻译服务”中新增服务，填写服务名称、模型名称、模型 ID、Base URL 和 API Key；测试通过后保存，或直接“保存并设为主要”。
-6. 创建任务并等待输出。
+1. 在“翻译服务”中配置连接地址、模型 ID 和鉴权，验证连接后保存；按需要设置首选与备用顺序。
+2. 在“处理偏好”中设定默认语言、识别模型、上下文范围、翻译要求和术语表，并保存。
+3. 在“工作台”选择单个文件或批量目录。桌面端支持拖入文件，浏览器端可选择本机路径；素材类型自动判断。
+4. 确认本次识别模型、原文语言与内容语境，然后创建任务。
+5. 在“任务与结果”查看进度和错误、暂停或取消任务、下载原文及译文。
 
-远程服务的高级设置包含单次字幕条数、单次请求字符、最大输出 Tokens、Thinking 和 Reasoning effort。基础模式会按服务限制分段，并把前后字幕作为只读上下文；模型只能修改文本，cue ID、顺序和时间戳必须完整保持。HTTP 成功但结构不完整的响应会进入下一 fallback，而不会发布残缺字幕。
+服务编辑器将“连接与鉴权”和“请求与输出”分开配置。每批字幕条数、请求字符和输出 Tokens 都有上限；推理与译文共享输出预算，预算不足的截断响应不会发布。通用表达要求在“处理偏好”中设置，服务特有指令会放在管线完整性约束之前。
 
 如果视频已经完成 ASR，但远程翻译阶段失败，可以直接复用保留的 ASR JSON 继续后处理，不重新读取视频或运行 ASR：
 
@@ -121,7 +132,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_release.ps1 
 python scripts\reprocess_subtitle_json.py --config C:\path\to\config.json --source-json C:\path\to\asr.json --media C:\path\to\movie.mp4 --profile my-service --content-profile jav
 ```
 
-进阶模式的原文纠正和翻译共用受限分段契约：相邻字幕仅作为只读上下文，模型只能修改当前字幕文本。丢条、重复、乱序、改时间和截断响应会判为失败并尝试已配置的备用服务。原始识别结果和纠正结果分别保留。
+单音轨流程的原文纠正和翻译共用受限分段契约：相邻字幕仅作为只读上下文，模型只能修改当前字幕文本。丢条、重复、乱序、改时间和截断响应会判为失败并尝试已配置的备用服务。原始识别结果和纠正结果分别保留。
 
 输出规则：
 
@@ -206,17 +217,17 @@ release/config.json
 
 实际解码能力取决于本机 `ffmpeg` 构建支持。
 
-## Basic And Advanced Workflows
+## Single-Track Workflow
 
-基础和进阶工作流共享同一份单轨原文 JSON，差异只在纠正与翻译阶段：
+音视频只使用所选 ASR 识别一次。已有 SRT 跳过识别。原文经过本地规范化后，统一执行“语境纠正 → 翻译 → 完整性校验 → 导出”。旧配置和 API 请求中的 basic / advanced 值仍可读取，均归一为 single_track，不会恢复多轨识别。
 
-- **基础模式**：媒体使用用户选择的单一路 ASR；已有 SRT 直接进入本地规范化。系统完成确定性的合并、切分与 JSON 转换后，按服务上限分段翻译，并提供相邻上下文。
-- **进阶模式**：支持音视频和 SRT。音视频只识别一次，先按相邻上下文保守纠正原文，再将纠正结果翻译成中文。原文、纠正和译文均可追溯，两个阶段都不能增删字幕或改时间轴。
-- **内容标签**：选择 `JAV` 时，校正与翻译请求都会附加对应的内容语境规则。
-- **可审计产物**：ASR 候选、原文、校正结果、译文的 JSON/SRT 和 sidecar 都保存在 `字幕临时文件` 树中。
-- **最终发布**：视频任务只把完成后的精确同名 `.srt` 原子发布到源视频旁；未知或被用户修改的同名目标不会被静默覆盖。
+- **语境纠正**：保守修复明确的转写错误，保留原文语言、否定、说话者关系和不确定表达。
+- **翻译质量设置**：相邻上下文可设为每侧 0–20 条；翻译要求最多 8000 字符；术语表最多 200 项。设置保存后仅影响新任务。
+- **内容语境**：选择 JAV 时，两阶段都会附加对应语境规则。
+- **产物追溯**：原始识别、本地整理、纠正及译文的 JSON/SRT 分开保留。两次远程处理只能改文本，不能增删、重排或重定时字幕。
+- **安全输出**：最终视频字幕原子发布到素材旁；未知或被用户编辑过的同名字幕不会静默覆盖。
 
-LLM 请求包含当前字幕片段及相邻上下文。需要完全本地处理时，应关闭远程翻译，或配置本地兼容的 completion 服务。
+关闭“是否翻译”时仅生成原文，不连接远程服务。本阶段采用受控的两阶段请求管线，自建字幕翻译 Agent 属于后续工作。
 
 ## Remote Translation Services
 
@@ -302,7 +313,8 @@ The public package is written only under `artifacts/`; local `config.json`, cach
 
 ### 0.2.0
 
-- 移除三轨识别，基础/进阶共用所选 ASR 的一次识别；SRT 同样支持进阶纠正。
+- 取消基础/进阶分级与三轨识别，统一为单音轨纠正翻译。
+- 全面重构四页面工作室、服务库和配置编辑，新增上下文、翻译要求与术语表。
 - 纠正和翻译按服务预算分段，保留 ID、顺序、时间轴，拒绝丢条、重复和截断结果。
 - 冻结任务配置，关闭翻译时不依赖远程服务；失败和取消时保留原文、不发布不完整译文。
 - 修复快速构建清空 Python 依赖、转换失败遗留临时音频，以及界面错误反馈丢失。

@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Python = "python",
     [switch]$SkipInstall,
     [switch]$Force,
@@ -49,7 +49,11 @@ function Sync-FrontendRelease {
     Get-ChildItem -LiteralPath $distPath -Force | ForEach-Object {
         Copy-Item -LiteralPath $_.FullName -Destination $targetPath -Recurse -Force
     }
-    Write-Host "Frontend dist synced to release\frontend"
+    $iconSource = Join-Path $FrontendDir 'src-tauri/icons/icon.ico'
+    if (Test-Path -LiteralPath $iconSource) {
+        Copy-Item -LiteralPath $iconSource -Destination (Join-Path $releasePath 'VideoSubtitle.ico') -Force
+    }
+    Write-Host "Frontend dist and application icon synced to release"
 }
 
 Push-Location $projectRoot

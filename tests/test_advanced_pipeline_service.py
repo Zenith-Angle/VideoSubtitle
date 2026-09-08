@@ -228,8 +228,8 @@ def test_chunked_translation_preserves_manifest_and_uses_read_only_context():
         assert payload["chunk"]["index"] == index
         assert payload["chunk"]["count"] == 3
         assert len(payload["core_document"]["cues"]) <= 2
-        assert len(payload["context_before"]) <= 3
-        assert len(payload["context_after"]) <= 3
+        assert len(payload["context_before"]) <= 4
+        assert len(payload["context_after"]) <= 4
         assert "only the text field" in options["system_prompt"]
         assert options["thinking"] is None
         assert options["reasoning_effort"] is None

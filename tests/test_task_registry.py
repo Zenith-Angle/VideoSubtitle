@@ -256,7 +256,7 @@ def test_task_snapshot_contains_effective_options_and_frontend_fields(config_man
     assert snapshot["target_language"] == "en"
     assert snapshot["translation_profile"] == "demo"
     assert snapshot["fallback_chain"] == ["backup"]
-    assert snapshot["workflow_mode"] == "basic"
+    assert snapshot["workflow_mode"] == "single_track"
     assert snapshot["content_profile"] == "jav"
     assert task.config_snapshot["content_profile"] == "jav"
     assert snapshot["output_dir"] == str(tmp_path / "out")
@@ -308,7 +308,7 @@ def test_advanced_workflow_forces_two_pass_json_policy(monkeypatch, config_manag
     task.thread.join(timeout=2)
 
     cfg = captured["config"]
-    assert captured["mode"] == "advanced"
+    assert captured["mode"] == "single_track"
     assert captured["json_pipeline"] is not None
     assert cfg["translation"]["subtitle_planning"]["enabled"] is False
     assert cfg["translation"]["subtitle_planning"]["preprocess_enabled"] is False
@@ -400,7 +400,7 @@ def test_task_workflow_snapshot_does_not_change_with_global_config(config_manage
 
     config_manager.update({"workflow": {"mode": "basic"}})
 
-    assert task.config_snapshot["workflow"]["mode"] == "advanced"
+    assert task.config_snapshot["workflow"]["mode"] == "single_track"
     task.cancel()
     if task.thread:
         task.thread.join(timeout=2)
@@ -421,6 +421,11 @@ def test_basic_subtitle_splits_to_json_then_uses_one_whole_completion(
     calls = []
 
     class FakePipeline:
+        def correct(self, source_document, **kwargs):
+            from video_subtitle.services.advanced_pipeline_service import AdvancedStageResult, document_json, parse_document
+            document, segments = parse_document(source_document, language=kwargs["language"])
+            return AdvancedStageResult(document, segments, document_json(document), "test", "test-model", "stop")
+
         def translate(self, source_document, **kwargs):
             calls.append((source_document, kwargs))
             translated_document = {
@@ -455,7 +460,7 @@ def test_basic_subtitle_splits_to_json_then_uses_one_whole_completion(
     assert source.read_text(encoding="utf-8") == original_text
     assert len(calls) == 1
     assert len(calls[0][0]["cues"]) >= 2
-    assert calls[0][1]["source_stage"] == "basic"
+    assert calls[0][1]["source_stage"] == "corrected"
     assert result.original_srt is not None
     assert result.original_srt.is_relative_to(temp_parent / "字幕临时文件")
     assert result.original_srt.with_suffix(".json").exists()
@@ -466,7 +471,7 @@ def test_basic_subtitle_splits_to_json_then_uses_one_whole_completion(
     assert not (tmp_path / ".movie.srt.videosubtitle.json").exists()
     assert not list(tmp_path.glob("movie*.json"))
     assert "整片译文" in result.chinese_srt.read_text(encoding="utf-8")
-    assert result.processing_summary["json_pipeline"]["completion_requests"] == 1
+    assert result.processing_summary["json_pipeline"]["completion_requests"] == 2
 
 
 def test_uploaded_subtitle_uses_managed_root_for_final_and_temp_artifacts(
@@ -481,6 +486,11 @@ def test_uploaded_subtitle_uses_managed_root_for_final_and_temp_artifacts(
     managed = tmp_path / "upload-output"
 
     class FakePipeline:
+        def correct(self, source_document, **kwargs):
+            from video_subtitle.services.advanced_pipeline_service import AdvancedStageResult, document_json, parse_document
+            document, segments = parse_document(source_document, language=kwargs["language"])
+            return AdvancedStageResult(document, segments, document_json(document), "test", "test-model", "stop")
+
         def translate(self, source_document, **kwargs):
             document = {
                 "schema_version": "advanced-subtitle-v1",
@@ -580,6 +590,11 @@ def test_run_audio_reuses_basic_whole_json_pipeline(monkeypatch, config_manager,
     calls = []
 
     class FakePipeline:
+        def correct(self, source_document, **kwargs):
+            from video_subtitle.services.advanced_pipeline_service import AdvancedStageResult, document_json, parse_document
+            document, segments = parse_document(source_document, language=kwargs["language"])
+            return AdvancedStageResult(document, segments, document_json(document), "test", "test-model", "stop")
+
         def ensure_available(self):
             pass
 

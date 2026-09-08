@@ -39,8 +39,8 @@ describe("TranslationServiceManager", () => {
     fireEvent.click(screen.getByRole("button", { name: "新增服务" }));
 
     expect(screen.getByRole("dialog").getAttribute("aria-modal")).toBe("true");
-    const advanced = screen.getByText("高级设置").closest("details") as HTMLDetailsElement;
-    expect(advanced.open).toBe(false);
+    expect(screen.getByRole("tab", { name: "连接与鉴权" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: "请求与输出" }).getAttribute("aria-selected")).toBe("false");
     fireEvent.change(screen.getByLabelText("服务名称"), { target: { value: "OC Test" } });
     fireEvent.change(screen.getByLabelText("模型名称（展示）"), { target: { value: "DeepSeek V4 Flash" } });
     fireEvent.change(screen.getByLabelText("模型 ID（请求值）"), { target: { value: "deepseek-v4-flash" } });
@@ -98,7 +98,7 @@ describe("TranslationServiceManager", () => {
     fireEvent.change(screen.getByLabelText("服务名称"), { target: { value: "Environment Gateway" } });
     fireEvent.change(screen.getByLabelText("模型 ID（请求值）"), { target: { value: "environment-model" } });
     fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "https://environment.example.test/v1" } });
-    fireEvent.click(screen.getByText("高级设置"));
+    fireEvent.click(screen.getByRole("tab", { name: "请求与输出" }));
     fireEvent.change(screen.getByLabelText("API Key 环境变量"), { target: { value: "VIDEOSUBTITLE_GATEWAY_KEY" } });
     fireEvent.click(screen.getByRole("button", { name: "保存服务" }));
 
@@ -135,7 +135,7 @@ describe("TranslationServiceManager", () => {
     expect(serviceActions.save).toHaveBeenLastCalledWith("deepseek_flash", expect.objectContaining({ credential_action: "clear" }));
   });
 
-  it("keeps fallback routing behind a disclosure and persists it independently", async () => {
+  it("shows explicit fallback selection and persists routing independently", async () => {
     const remote: LlmProfile = {
       ...defaultConfig.llm_profiles[0],
       id: "remote",
@@ -148,8 +148,7 @@ describe("TranslationServiceManager", () => {
     const serviceActions = actions();
     render(<TranslationServiceManager config={{ ...defaultConfig, llm_profiles: [...defaultConfig.llm_profiles, remote] }} actions={serviceActions} />);
 
-    expect(screen.queryByRole("button", { name: "添加备用" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /故障转移/ }));
+    expect((screen.getByLabelText("选择备用服务") as HTMLSelectElement).value).toBe("remote");
     fireEvent.click(screen.getByRole("button", { name: "添加备用" }));
 
     await vi.waitFor(() => expect(serviceActions.setChain).toHaveBeenCalledWith(["deepseek_flash", "remote"]));

@@ -27,33 +27,30 @@ describe("ConfigPanel", () => {
     vi.clearAllMocks();
   });
 
-  it("exposes recognition-only mode and includes it in the saved settings", () => {
+  it("keeps recognition-only changes local until saved", async () => {
     const setConfig = vi.fn();
+    const save = vi.fn().mockResolvedValue(undefined);
     render(<ConfigPanel config={defaultConfig} contentProfile="general"
-      setContentProfile={vi.fn()} setConfig={setConfig} onSaveGlobal={vi.fn()} serviceActions={serviceActions} />);
+      setContentProfile={vi.fn()} setConfig={setConfig} onSaveGlobal={save} serviceActions={serviceActions} />);
     fireEvent.change(screen.getByLabelText("是否翻译"), { target: { value: "off" } });
-    const updated = setConfig.mock.calls[0][0];
+    expect(setConfig).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "保存处理偏好" }));
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    const updated = save.mock.calls[0][0];
     expect(updated.translation.enabled).toBe(false);
     expect(globalConfigPatch(updated).translation.enabled).toBe(false);
   });
 
-  it("renders JAV as a compact task content label and toggles it", () => {
-    const setContentProfile = vi.fn();
-    render(
-      <ConfigPanel
-        config={defaultConfig}
-        contentProfile="general"
-        setContentProfile={setContentProfile}
-        setConfig={vi.fn()}
-        onSaveGlobal={vi.fn()}
-        serviceActions={serviceActions}
-      />,
-    );
-
-    const label = screen.getByRole("button", { name: "JAV 内容标签" });
-    expect(label.getAttribute("aria-pressed")).toBe("false");
-    fireEvent.click(label);
-    expect(setContentProfile).toHaveBeenCalledWith("jav");
+  it("saves a glossary and rejects malformed entries", async () => {
+    const save = vi.fn().mockResolvedValue(undefined);
+    render(<ConfigPanel config={defaultConfig} contentProfile="general" setContentProfile={vi.fn()} setConfig={vi.fn()} onSaveGlobal={save} serviceActions={serviceActions} />);
+    fireEvent.change(screen.getByLabelText(/术语表/), { target: { value: "malformed" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存处理偏好" }));
+    expect(save).not.toHaveBeenCalled();
+    expect(screen.getByRole("status").textContent).toContain("每行一项");
+    fireEvent.change(screen.getByLabelText(/术语表/), { target: { value: "Atlas = 阿特拉斯" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存处理偏好" }));
+    await vi.waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ translation: expect.objectContaining({ glossary: { Atlas: "阿特拉斯" } }) })));
   });
 
   it("keeps regular settings save separate from translation services", async () => {
@@ -70,13 +67,13 @@ describe("ConfigPanel", () => {
       />,
     );
 
-    const save = screen.getByRole("button", { name: "保存常规设置" }) as HTMLButtonElement;
+    const save = screen.getByRole("button", { name: "保存处理偏好" }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
     fireEvent.change(screen.getByDisplayValue("models"), { target: { value: "custom-models" } });
-    expect(setConfig).toHaveBeenCalled();
+    expect(setConfig).not.toHaveBeenCalled();
     expect(save.disabled).toBe(false);
     fireEvent.click(save);
-    await vi.waitFor(() => expect(onSaveGlobal).toHaveBeenCalledWith(defaultConfig));
+    await vi.waitFor(() => expect(onSaveGlobal).toHaveBeenCalledWith(expect.objectContaining({ paths: expect.objectContaining({ model_dir: "custom-models" }) })));
 
     const patch = globalConfigPatch(defaultConfig) as unknown as Record<string, unknown>;
     expect(patch).not.toHaveProperty("llm_profiles");
@@ -99,7 +96,7 @@ describe("ConfigPanel", () => {
     );
 
     fireEvent.change(screen.getByDisplayValue("models"), { target: { value: "retry-models" } });
-    const save = screen.getByRole("button", { name: "保存常规设置" }) as HTMLButtonElement;
+    const save = screen.getByRole("button", { name: "保存处理偏好" }) as HTMLButtonElement;
     fireEvent.click(save);
 
     await vi.waitFor(() => expect(onSaveGlobal).toHaveBeenCalledTimes(1));

@@ -15,6 +15,14 @@ describe("TaskCreator workflow controls", () => {
     vi.restoreAllMocks();
   });
 
+  it("keeps a batch directory with a media-like suffix and unwraps copied Windows paths", () => {
+    const setDraft = vi.fn();
+    const draft: DraftTask = { inputPath: "", outputDir: "", mode: "batch" };
+    render(<TaskCreator config={defaultConfig} draft={draft} setDraft={setDraft} onCreate={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("本机目录路径"), { target: { value: '"E:\\media\\archive.mp4"' } });
+    expect(setDraft).toHaveBeenCalledWith({ ...draft, inputPath: "E:\\media\\archive.mp4", mode: "batch" });
+  });
+
   it("shows a rejected task submission and allows retry", async () => {
     render(<TaskCreator config={defaultConfig}
       draft={{ inputPath: "sample.srt", outputDir: "", mode: "subtitle" }}
@@ -37,8 +45,9 @@ describe("TaskCreator workflow controls", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "进阶" }));
-    expect(setDraft).toHaveBeenCalledWith({ ...initialDraft, workflowMode: "advanced" });
+    expect(screen.queryByRole("button", { name: "进阶" })).toBeNull();
+    fireEvent.change(screen.getByLabelText("内容语境"), { target: { value: "jav" } });
+    expect(setDraft).toHaveBeenCalledWith({ ...initialDraft, contentProfile: "jav" });
 
     fireEvent.change(screen.getByLabelText("任务识别语言"), { target: { value: "ja" } });
     expect(setDraft).toHaveBeenCalledWith({ ...initialDraft, sourceLanguage: "ja" });
@@ -57,7 +66,7 @@ describe("TaskCreator workflow controls", () => {
 
     expect((screen.getByLabelText("任务识别语言") as HTMLSelectElement).value).toBe("auto");
     expect((screen.getByLabelText("任务 ASR Preset") as HTMLSelectElement).disabled).toBe(true);
-    expect((screen.getByRole("button", { name: "进阶" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByRole("button", { name: "进阶" })).toBeNull();
   });
 
   it("uses the same single ASR selector for advanced mode", () => {
@@ -77,7 +86,7 @@ describe("TaskCreator workflow controls", () => {
     );
 
     expect(screen.getByLabelText("任务 ASR Preset")).toBeTruthy();
-    expect(screen.getByText("ASR Preset")).toBeTruthy();
+    expect(screen.getByText("识别模型")).toBeTruthy();
   });
 
   it("submits a backend-local path in the external UI without a browser upload", async () => {

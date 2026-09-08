@@ -43,6 +43,7 @@ class PostprocessResult:
     completion_requests: int
     provider_attempts: int
     attempts: tuple[dict[str, str], ...]
+    corrected_json: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -76,7 +77,7 @@ def _prepare_output_paths(
     *,
     task_id: str,
     target_language: str,
-) -> tuple[Any, Path, Path, Path, Path]:
+) -> tuple[Any, Path, Path, Path, Path, Path]:
     layout = build_output_layout(media_path, task_id=task_id)
     runs_root = (layout.publish_dir.parent / "runs").resolve(strict=False)
     run_dir = layout.run_dir.resolve(strict=False)
@@ -86,7 +87,8 @@ def _prepare_output_paths(
     translated_json = (run_dir / f"{media_path.stem}_translated_{target_language}.json").resolve(strict=False)
     translated_srt = (run_dir / f"{media_path.stem}.srt").resolve(strict=False)
     summary_path = (run_dir / f"{media_path.stem}_postprocess_summary.json").resolve(strict=False)
-    outputs = (translated_json, translated_srt, summary_path)
+    corrected_json = (run_dir / f"{media_path.stem}_corrected.json").resolve(strict=False)
+    outputs = (translated_json, translated_srt, summary_path, corrected_json)
     if any(path.parent != run_dir for path in outputs):
         raise ValueError("恢复任务产物路径越过了受控运行目录")
 
@@ -96,7 +98,7 @@ def _prepare_output_paths(
         _same_path(output, protected_path) for output in outputs for protected_path in protected
     ):
         raise ValueError("恢复任务的输出路径与输入或最终字幕路径冲突")
-    return layout, translated_json, translated_srt, summary_path, target_path
+    return layout, translated_json, translated_srt, summary_path, target_path, corrected_json
 
 
 def reprocess_translation_from_json(
@@ -128,7 +130,7 @@ def reprocess_translation_from_json(
         label="target_language",
         pattern=_LANGUAGE_TOKEN_RE,
     )
-    layout, translated_json, translated_srt, summary_path, target_path = _prepare_output_paths(
+    layout, translated_json, translated_srt, summary_path, target_path, corrected_json = _prepare_output_paths(
         media_path,
         source_json,
         task_id=resolved_task_id,
@@ -151,11 +153,18 @@ def reprocess_translation_from_json(
         AdvancedPipelineConfig.from_mapping(pipeline_mapping),
         completion_client=completion_client,
     )
+    glossary = effective.get("translation", {}).get("glossary", {})
+    corrected = service.correct(
+        source_document, language=source_language, content_profile=content_profile, glossary=glossary,
+    )
+    layout.ensure()
+    atomic_write_text(corrected_json, corrected.json_text)
     translated = service.translate(
-        source_document,
+        corrected.document,
         content_profile=content_profile,
         target_language=target_language,
-        source_stage="basic",
+        source_stage="corrected",
+        glossary=glossary,
     )
 
     layout.ensure()
@@ -190,9 +199,10 @@ def reprocess_translation_from_json(
         last_end_ms=translated.document["cues"][-1]["end_ms"],
         provider=translated.provider,
         model=translated.model,
-        completion_requests=translated.completion_requests,
-        provider_attempts=translated.provider_attempts,
-        attempts=translated.attempts,
+        completion_requests=corrected.completion_requests + translated.completion_requests,
+        provider_attempts=corrected.provider_attempts + translated.provider_attempts,
+        attempts=corrected.attempts + translated.attempts,
+        corrected_json=str(corrected_json),
     )
     atomic_write_text(summary_path, json.dumps(result.to_dict(), ensure_ascii=False, indent=2) + "\n")
     return result

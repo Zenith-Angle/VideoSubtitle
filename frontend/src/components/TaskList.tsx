@@ -1,6 +1,18 @@
-import { Activity, AlertTriangle, Download, Pause, Play, Square, Trash2 } from "lucide-react";
-import type { TaskRecord, TaskStatus } from "../api/types";
-import { clampProgress, stageLabel, statusLabel, taskProgressCaption, taskStageDetail, workflowModeLabel } from "../ui/taskHelpers";
+import {
+  ArrowDownToLine,
+  CheckCircle2,
+  Clock3,
+  FileText,
+  Loader2,
+  Pause,
+  Play,
+  Search,
+  Square,
+  Trash2,
+} from "lucide-react";
+import { useState } from "react";
+import type { TaskRecord } from "../api/types";
+import { clampProgress, stageLabel, statusLabel } from "../ui/taskHelpers";
 
 export function TaskList({
   tasks,
@@ -11,58 +23,231 @@ export function TaskList({
   onDownload,
 }: {
   tasks: TaskRecord[];
-  onPause: (taskId: string) => Promise<void>;
-  onResume: (taskId: string) => Promise<void>;
-  onCancel: (taskId: string) => Promise<void>;
-  onDelete: (taskId: string) => Promise<void>;
-  onDownload: (taskId: string, kind: "original" | "translated") => Promise<void>;
+  onPause: (id: string) => Promise<void>;
+  onResume: (id: string) => Promise<void>;
+  onCancel: (id: string) => Promise<void>;
+  onDelete: (id: string) => Promise<void>;
+  onDownload: (id: string, kind: "original" | "translated") => Promise<void>;
 }) {
+  const [filter, setFilter] = useState("all");
+  const [query, setQuery] = useState("");
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState("");
+  async function act(id: string, action: () => Promise<void>) {
+    setPending(id);
+    setError("");
+    try {
+      await action();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setPending("");
+    }
+  }
+  const shown = tasks.filter(
+    (t) =>
+      (filter === "all" ||
+        (filter === "active"
+          ? ["running", "paused", "queued"].includes(t.status)
+          : t.status === filter)) &&
+      (t.name || t.input_path || t.id)
+        .toLowerCase()
+        .includes(query.toLowerCase()),
+  );
   return (
-    <section className="panel task-list">
-      <div className="section-heading"><Activity size={18} /><h2>任务进度</h2></div>
-      <div className="task-stack">
-        {tasks.length === 0 ? <div className="empty-state">暂无任务</div> : tasks.map((task) => {
-          const overallProgress = clampProgress(task.overall_progress ?? task.progress);
-          const stageProgress = clampProgress(task.stage_progress ?? task.progress);
-          const status = task.status as TaskStatus;
-          const detail = task.error || task.stage_detail || task.message || stageLabel(task.stage);
-          return (
-            <article className="task-row" key={task.id}>
-              <div className="task-row-header">
-                <div><strong>{task.name || task.input_path || task.id}</strong><span>{detail}</span></div>
-                <span className={`workflow-badge ${task.workflow_mode === "advanced" ? "advanced" : "basic"}`}>{workflowModeLabel(task.workflow_mode)}</span>
-                <span className={`status ${status}`}>{statusLabel(task.status)}</span>
-              </div>
-              <div className="progress-meta"><span>{stageLabel(task.stage)}</span><strong>{taskStageDetail(task, stageProgress, overallProgress)}</strong></div>
-              <div className="progress-line"><div style={{ width: `${stageProgress}%` }} /></div>
-              <div className="overall-progress-line"><div style={{ width: `${overallProgress}%` }} /></div>
-              <div className="progress-caption">{taskProgressCaption(task, overallProgress)}</div>
-              {task.warnings?.length ? (
-                <div className="task-warning" title={task.warnings.join("\n")}>
-                  <AlertTriangle size={14} />
-                  <span>{task.warnings[0]}{task.warnings.length > 1 ? `（另有 ${task.warnings.length - 1} 项）` : ""}</span>
-                </div>
-              ) : null}
-              {task.artifacts?.length ? (
-                <div className="artifact-actions" aria-label="字幕文件">
-                  {task.artifacts.map((artifact) => (
-                    <button key={artifact.kind} type="button" onClick={() => onDownload(task.id, artifact.kind)} title={artifact.basename}>
-                      <Download size={15} />
-                      {artifact.kind === "original" ? "原始字幕" : "翻译字幕"}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-              <div className="task-actions">
-                <button type="button" onClick={() => onPause(task.id)} disabled={status !== "running"}><Pause size={16} />暂停</button>
-                <button type="button" onClick={() => onResume(task.id)} disabled={status !== "paused"}><Play size={16} />恢复</button>
-                <button type="button" onClick={() => onCancel(task.id)} disabled={["completed", "failed", "cancelled"].includes(status)}><Square size={16} />取消</button>
-                <button type="button" className="delete-btn" onClick={() => onDelete(task.id)} disabled={["running", "paused"].includes(status)}><Trash2 size={16} />删除</button>
-              </div>
-            </article>
-          );
-        })}
+    <section className="task-board">
+      <div className="task-tools">
+        <div className="tabs" aria-label="任务筛选">
+          {[
+            ["all", "全部任务"],
+            ["active", "处理中"],
+            ["completed", "已完成"],
+            ["failed", "失败"],
+          ].map(([id, label]) => (
+            <button
+              key={id}
+              aria-pressed={filter === id}
+              className={filter === id ? "selected" : ""}
+              onClick={() => setFilter(id)}
+            >
+              {label}
+              {id === "all" ? <span>{tasks.length}</span> : null}
+            </button>
+          ))}
+        </div>
+        <label className="search-field">
+          <Search size={17} />
+          <input
+            aria-label="搜索任务"
+            placeholder="搜索文件名"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </label>
       </div>
+      {error ? (
+        <div className="notice error" role="alert">
+          {error}
+        </div>
+      ) : null}
+      {shown.length === 0 ? (
+        <div className="empty-card">
+          <span className="empty-glyph">
+            <FileText size={30} />
+          </span>
+          <h2>
+            {tasks.length ? "没有匹配的任务" : "你的下一份字幕，从这里开始。"}
+          </h2>
+          <p>
+            {tasks.length
+              ? "试试其他状态或文件名。"
+              : "在工作台导入视频、音频或字幕，处理进度和结果将出现在这里。"}
+          </p>
+        </div>
+      ) : (
+        <div className="task-rows">
+          {shown.map((task) => {
+            const done = task.status === "completed";
+            const active = ["running", "queued", "paused"].includes(
+              task.status,
+            );
+            const progress = clampProgress(
+              task.overall_progress ?? task.progress,
+            );
+            return (
+              <article className={`result-card ${task.status}`} key={task.id}>
+                <div className="result-header">
+                  <span className={`result-icon ${done ? "success" : ""}`}>
+                    {done ? <CheckCircle2 size={22} /> : <FileText size={22} />}
+                  </span>
+                  <div>
+                    <h2>{task.name || task.input_path || task.id}</h2>
+                    <p title={task.input_path}>
+                      {task.input_path || "单音轨字幕处理"}
+                    </p>
+                  </div>
+                  <span className={`status ${task.status}`}>
+                    {statusLabel(task.status)}
+                  </span>
+                </div>
+                <div className="result-body">
+                  <div className="result-step">
+                    <span>
+                      {task.error ||
+                        task.stage_detail ||
+                        task.message ||
+                        stageLabel(task.stage)}
+                    </span>
+                    {active ? (
+                      <b>{progress}%</b>
+                    ) : (
+                      <small>
+                        {task.total_segments
+                          ? `${task.total_segments} 条字幕`
+                          : "单音轨翻译"}
+                      </small>
+                    )}
+                  </div>
+                  {active ? (
+                    <div
+                      className="progress-line"
+                      role="progressbar"
+                      aria-valuenow={progress}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-label="任务总进度"
+                    >
+                      <div style={{ width: `${progress}%` }} />
+                    </div>
+                  ) : null}
+                  {task.warnings?.length ? (
+                    <p className="notice warning">{task.warnings.join("；")}</p>
+                  ) : null}
+                </div>
+                <div className="result-footer">
+                  <span>
+                    <Clock3 size={14} />
+                    {done
+                      ? "处理完成 · 原文已保留"
+                      : active
+                        ? "任务设置已冻结"
+                        : "原始文件未更改"}
+                  </span>
+                  <div className="row-actions">
+                    {task.artifacts?.map((a) => (
+                      <button
+                        className={
+                          a.kind === "translated"
+                            ? "button-primary"
+                            : "button-secondary"
+                        }
+                        disabled={Boolean(pending)}
+                        key={a.kind}
+                        onClick={() =>
+                          void act(task.id, () => onDownload(task.id, a.kind))
+                        }
+                      >
+                        <ArrowDownToLine size={16} />
+                        {a.kind === "translated" ? "下载译文" : "原始字幕"}
+                      </button>
+                    ))}
+                    {task.status === "running" ? (
+                      <button
+                        aria-label="暂停"
+                        disabled={Boolean(pending)}
+                        onClick={() =>
+                          void act(task.id, () => onPause(task.id))
+                        }
+                      >
+                        <Pause size={16} />
+                        暂停
+                      </button>
+                    ) : null}
+                    {task.status === "paused" ? (
+                      <button
+                        disabled={Boolean(pending)}
+                        onClick={() =>
+                          void act(task.id, () => onResume(task.id))
+                        }
+                      >
+                        <Play size={16} />
+                        继续
+                      </button>
+                    ) : null}
+                    {active ? (
+                      <button
+                        disabled={Boolean(pending)}
+                        onClick={() =>
+                          void act(task.id, () => onCancel(task.id))
+                        }
+                      >
+                        <Square size={15} />
+                        取消
+                      </button>
+                    ) : (
+                      <button
+                        className="icon-button"
+                        aria-label={`移除任务 ${task.name || task.id}`}
+                        title="移除任务记录"
+                        disabled={Boolean(pending)}
+                        onClick={() =>
+                          void act(task.id, () => onDelete(task.id))
+                        }
+                      >
+                        {pending === task.id ? (
+                          <Loader2 size={16} className="spin" />
+                        ) : (
+                          <Trash2 size={16} />
+                        )}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
     </section>
   );
 }

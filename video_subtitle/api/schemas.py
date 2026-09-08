@@ -19,7 +19,7 @@ class CreateTaskRequest(BaseModel):
     asr_model: str | None = None
     translation_profile: str | None = None
     fallback_chain: list[str] | None = None
-    workflow_mode: Literal["basic", "advanced"] | None = None
+    workflow_mode: Literal["single_track", "basic", "advanced"] | None = None
     content_profile: Literal["general", "jav"] = "general"
     glossary: dict[str, str] = Field(default_factory=dict)
     output_dir: str | None = None
@@ -85,7 +85,7 @@ class TaskResponse(BaseModel):
     artifacts: list[dict[str, Any]] = Field(default_factory=list)
     selected_asr_model: str | None = None
     selected_translation_model: str | None = None
-    workflow_mode: Literal["basic", "advanced"] | None = None
+    workflow_mode: Literal["single_track", "basic", "advanced"] | None = None
     content_profile: Literal["general", "jav"] = "general"
 
 

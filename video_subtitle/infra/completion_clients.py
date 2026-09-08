@@ -88,6 +88,7 @@ class OpenAICompletionConfig:
     request_retries: int = 2
     max_output_tokens: int = 8192
     profile_id: str = ""
+    system_prompt: str = ""
 
 
 class OpenAICompatibleCompletionClient:
@@ -130,6 +131,7 @@ class OpenAICompatibleCompletionClient:
         if self.config.auth_mode == "bearer" and not self.config.api_key:
             raise ProviderUnavailableError("openai_compatible 缺少 api_key")
         messages: list[dict[str, str]] = []
+        system_prompt = "\n\n".join(part for part in (self.config.system_prompt.strip(), system_prompt) if part)
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})
@@ -436,6 +438,7 @@ def build_completion_client(config_manager_or_config: Any, warnings: list[str] |
                     request_retries=int(profile.get("request_retries", 2)),
                     max_output_tokens=int(profile.get("max_output_tokens", 8192)),
                     profile_id=str(name),
+                    system_prompt=str(profile.get("system_prompt") or ""),
                 )))
             else:
                 warnings.append(f"completion 不支持 provider={provider or '<empty>'}（profile={name}），已跳过")

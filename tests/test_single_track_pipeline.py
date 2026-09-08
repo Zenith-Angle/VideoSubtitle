@@ -57,7 +57,7 @@ def test_transcription_only_advanced_does_not_construct_remote_pipeline(config_m
     assert service.json_pipeline is None
 
 
-@pytest.mark.parametrize('mode', ['basic', 'advanced'])
+@pytest.mark.parametrize('mode', ['single_track', 'basic', 'advanced'])
 @pytest.mark.parametrize('kind', ['video', 'audio', 'subtitle'])
 def test_real_pipeline_from_one_asr_or_srt_preserves_source_and_publishes(
     config_manager, tmp_path, monkeypatch, mode, kind,
@@ -83,16 +83,15 @@ def test_real_pipeline_from_one_asr_or_srt_preserves_source_and_publishes(
     result = (service.run_subtitle(source, 'en', None, callbacks) if kind == 'subtitle'
               else getattr(service, 'run_' + kind)(source, None, callbacks))
     assert len(calls) == (0 if kind == 'subtitle' else 1)
-    assert len(completion.calls) == (2 if mode == 'advanced' else 1)
+    assert len(completion.calls) == 2
     assert source.read_bytes() == original_bytes
     assert 'hello' in result.original_srt.read_text(encoding='utf-8')
     assert '校正译文' in result.chinese_srt.read_text(encoding='utf-8')
     assert '00:00:00,000 --> 00:00:01,000' in result.chinese_srt.read_text(encoding='utf-8')
     summary = result.processing_summary['json_pipeline']
     assert summary['completion_requests'] == len(completion.calls)
-    if mode == 'advanced':
-        assert completion.calls[1][0]['core_document']['cues'][0]['text'] == '校正译文'
-        assert summary['correction']['cue_count'] == 1
+    assert completion.calls[1][0]['core_document']['cues'][0]['text'] == '校正译文'
+    assert summary['correction']['cue_count'] == 1
     if kind != 'subtitle':
         assert not audio.exists()
 
@@ -152,3 +151,48 @@ def test_cancellation_after_response_prevents_next_chunk():
     with pytest.raises(TranslationInterrupted):
         service.translate(source, content_profile='general', check_interrupt=interrupt)
     assert len(completion.calls) == 1
+
+
+def test_quality_settings_are_sent_with_bounded_context_and_glossary():
+    completion = EchoCompletion()
+    service = AdvancedPipelineService({
+        "translation": {"context_cues": 2, "instructions": "Use concise spoken Chinese."},
+        "llm": {"fallback_chain": ["test"], "profiles": {"test": {"max_cues_per_request": 1}}},
+    }, completion_client=completion)
+    source = document_from_segments([SubtitleSegment(i, i, i + .8, "Atlas", "en") for i in range(1, 7)])
+    service.translate(source, content_profile="general", glossary={"Atlas": "阿特拉斯"})
+    assert len(completion.calls) == 6
+    for payload, options in completion.calls:
+        assert payload["glossary"] == {"Atlas": "阿特拉斯"}
+        assert len(payload["context_before"]) <= 2
+        assert len(payload["context_after"]) <= 2
+        assert "Use concise spoken Chinese." in options["system_prompt"]
+    assert len(completion.calls[2][0]["context_before"]) == 2
+
+
+def test_service_instructions_count_toward_request_budget():
+    completion = EchoCompletion()
+    service = AdvancedPipelineService({"llm": {"fallback_chain": ["test"], "profiles": {
+        "test": {"max_request_chars": 4096, "system_prompt": "x" * 2000},
+    }}}, completion_client=completion)
+    source = document_from_segments([SubtitleSegment(i, i, i + .8, "hello " * 50, "en") for i in range(1, 9)])
+    service.translate(source, content_profile="general")
+    assert len(completion.calls) > 1
+    for payload, options in completion.calls:
+        assert service._request_chars(options["system_prompt"], json.dumps(payload, ensure_ascii=False, separators=(",", ":"))) <= 4096
+
+
+def test_registry_freezes_default_glossary(config_manager, tmp_path, monkeypatch):
+    captured = []
+    config_manager.update({"translation": {"glossary": {"Atlas": "阿特拉斯"}}})
+    source = tmp_path / "sample.srt"
+    source.write_text("1\n00:00:00,000 --> 00:00:01,000\nAtlas\n", encoding="utf-8")
+    def run(self, path, source_lang, glossary, callbacks):
+        captured.append(glossary)
+        from video_subtitle.domain.models import TaskResult
+        return TaskResult(path, path, "en", 1, .01)
+    monkeypatch.setattr(TaskService, "run_subtitle", run)
+    task = TaskRegistry(config_manager).create(source, InputType.SUBTITLE)
+    task.thread.join(timeout=3)
+    config_manager.update({"translation": {"glossary": {}}})
+    assert captured == [{"Atlas": "阿特拉斯"}]

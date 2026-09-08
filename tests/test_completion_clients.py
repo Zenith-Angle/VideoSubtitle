@@ -274,3 +274,19 @@ def test_openai_completion_rejects_truncated_response() -> None:
     )
     with pytest.raises(ProviderUnavailableError, match="finish_reason=length"):
         client.complete("prompt")
+
+
+def test_profile_prompt_is_sent_before_pipeline_contract():
+    calls = []
+    class CaptureTransport:
+        def post_chat_completion(self, payload, **kwargs):
+            calls.append(payload)
+            return {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+    chain = build_completion_client({"llm": {"fallback_chain": ["gateway"], "profiles": {"gateway": {
+        "provider": "openai-completions", "base_url": "https://example.test", "model": "test",
+        "auth_mode": "none", "system_prompt": "Preserve names.",
+    }}}})
+    client = chain.clients[0]
+    client._remote_transport = CaptureTransport()
+    client.complete("input", system_prompt="Return exact cue IDs as JSON.")
+    assert calls[0]["messages"][0] == {"role": "system", "content": "Preserve names.\n\nReturn exact cue IDs as JSON."}

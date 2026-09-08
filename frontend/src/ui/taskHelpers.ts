@@ -15,9 +15,9 @@ export interface DraftTask {
 }
 
 export const asrPresets = [
-  { value: "large-v3-turbo", label: "large-v3-turbo", engine: "faster-whisper", model: "large-v3-turbo" },
-  { value: "sensevoice-optimized", label: "sensevoice-optimized", engine: "sensevoice", model: "sensevoice" },
-  { value: "whisperx-silero-optimized", label: "whisperx-silero-optimized", engine: "whisperx", model: "large-v3-turbo" },
+  { value: "large-v3-turbo", label: "Whisper · Large V3 Turbo", engine: "faster-whisper", model: "large-v3-turbo" },
+  { value: "sensevoice-optimized", label: "SenseVoice · 优化版", engine: "sensevoice", model: "sensevoice" },
+  { value: "whisperx-silero-optimized", label: "WhisperX · Silero 优化版", engine: "whisperx", model: "large-v3-turbo" },
 ];
 const visibleModelKeys = new Set([
   "large-v3-turbo",
@@ -96,11 +96,11 @@ export function resolveAsrPreset(config: AppConfig) {
 }
 
 export function normalizeWorkflowMode(value?: string): WorkflowMode {
-  return value === "advanced" ? "advanced" : "basic";
+  return "single_track";
 }
 
 export function workflowModeLabel(value?: string): string {
-  return normalizeWorkflowMode(value) === "advanced" ? "进阶两阶段" : "基础";
+  return "单音轨翻译";
 }
 
 export function resolveWorkflowMode(config: AppConfig, draft?: Pick<DraftTask, "workflowMode">): WorkflowMode {

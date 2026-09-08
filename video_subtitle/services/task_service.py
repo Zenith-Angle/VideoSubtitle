@@ -108,7 +108,7 @@ class ManagedTask(TaskCallbacks):
     target_language: str = "zh"
     translation_profile: str | None = None
     fallback_chain: list[str] = field(default_factory=list)
-    workflow_mode: str = "basic"
+    workflow_mode: str = "single_track"
     content_profile: str = "general"
     config_snapshot: dict[str, Any] = field(default_factory=dict)
     upload_id: str | None = None
@@ -326,8 +326,6 @@ class TaskService:
                 self._translation_config,
                 pipeline_config,
             )
-        # Compatibility alias for integrations created during the advanced-only migration.
-        self.advanced_pipeline = self.json_pipeline if self.workflow_mode == "advanced" else None
         self._selected_asr_identity: str | None = None
         self._selected_translation_identity: str | None = None
         self._output_layout: OutputLayout | None = None
@@ -544,7 +542,7 @@ class TaskService:
                 source_path=media_path,
                 callbacks=callbacks,
             )
-            result = self._translate_basic_document(
+            result = self._translate_source_document(
                 segments,
                 media_path,
                 input_type,
@@ -592,7 +590,7 @@ class TaskService:
             {"total_segments": len(segments)},
         )
         self._pause_gate(callbacks)
-        return self._translate_basic_document(
+        return self._translate_source_document(
             segments,
             subtitle_path,
             "subtitle",
@@ -603,7 +601,7 @@ class TaskService:
             cleaned_path,
         )
 
-    def _translate_basic_document(
+    def _translate_source_document(
         self,
         segments: list[SubtitleSegment],
         source_path: Path,
@@ -664,38 +662,37 @@ class TaskService:
             )
         if self.json_pipeline is None:
             raise RuntimeError("整片 JSON 翻译管线未初始化")
-        if self.workflow_mode == "advanced":
-            callbacks.on_stage(TaskStage.ASR_RECONCILING, "正在根据上下文纠正原始字幕")
-            corrected = self.json_pipeline.correct(
-                source_document, language=source_lang, content_profile=self.content_profile,
-                glossary=glossary, check_interrupt=lambda: self._pause_gate(callbacks),
-                on_chunk_complete=lambda done, total: callbacks.on_progress(
-                    45 + round(20 * done / total), round(100 * done / total),
-                    f"原文纠正 {done}/{total}",
-                ),
-            )
-            self._pause_gate(callbacks)
-            layout = self._layout_for(source_path, callbacks)
-            corrected_json = self._write_text_artifact(
-                layout.run_dir / f"{source_path.stem}_corrected.json", corrected.json_text,
-                role="corrected_json", selected_model=corrected.model,
-                source_path=source_path, callbacks=callbacks,
-            )
-            corrected_srt = self._write_srt(
-                layout.run_dir / f"{source_path.stem}_corrected.srt", list(corrected.segments),
-                translated=False, role="corrected", selected_model=corrected.model,
-                source_path=source_path, callbacks=callbacks,
-            )
-            pipeline_summary["correction"] = {
-                "json": str(corrected_json), "srt": str(corrected_srt),
-                "cue_count": len(corrected.segments), "provider": corrected.provider,
-                "model": corrected.model, "completion_requests": corrected.completion_requests,
-                "provider_attempts": corrected.provider_attempts, "attempts": list(corrected.attempts),
-            }
-            source_document = corrected.document
+        callbacks.on_stage(TaskStage.ASR_RECONCILING, "正在根据上下文纠正原始字幕")
+        corrected = self.json_pipeline.correct(
+            source_document, language=source_lang, content_profile=self.content_profile,
+            glossary=glossary, check_interrupt=lambda: self._pause_gate(callbacks),
+            on_chunk_complete=lambda done, total: callbacks.on_progress(
+                45 + round(20 * done / total), round(100 * done / total),
+                f"原文纠正 {done}/{total}",
+            ),
+        )
+        self._pause_gate(callbacks)
+        layout = self._layout_for(source_path, callbacks)
+        corrected_json = self._write_text_artifact(
+            layout.run_dir / f"{source_path.stem}_corrected.json", corrected.json_text,
+            role="corrected_json", selected_model=corrected.model,
+            source_path=source_path, callbacks=callbacks,
+        )
+        corrected_srt = self._write_srt(
+            layout.run_dir / f"{source_path.stem}_corrected.srt", list(corrected.segments),
+            translated=False, role="corrected", selected_model=corrected.model,
+            source_path=source_path, callbacks=callbacks,
+        )
+        pipeline_summary["correction"] = {
+            "json": str(corrected_json), "srt": str(corrected_srt),
+            "cue_count": len(corrected.segments), "provider": corrected.provider,
+            "model": corrected.model, "completion_requests": corrected.completion_requests,
+            "provider_attempts": corrected.provider_attempts, "attempts": list(corrected.attempts),
+        }
+        source_document = corrected.document
         callbacks.on_stage(TaskStage.TRANSLATING, "正在翻译中文字幕")
         callbacks.on_progress(
-            65 if self.workflow_mode == "advanced" else 50,
+            65,
             0,
             "正在提交字幕 JSON（按服务限制自动分段）",
             {"total_segments": len(segments)},
@@ -705,7 +702,7 @@ class TaskService:
             content_profile=self.content_profile,
             glossary=glossary,
             target_language=self.target_language,
-            source_stage="corrected" if self.workflow_mode == "advanced" else "basic",
+            source_stage="corrected",
             check_interrupt=lambda: self._pause_gate(callbacks),
             on_chunk_complete=lambda done, total: callbacks.on_progress(
                 65 + round(25 * done / total), round(100 * done / total),
@@ -805,6 +802,8 @@ class TaskRegistry:
         content_profile: str = "general",
     ) -> ManagedTask:
         current_config = self.config.get()
+        if glossary is None:
+            glossary = copy.deepcopy(current_config.get("translation", {}).get("glossary", {}))
         configured_mode = current_config.get("workflow", {}).get("mode", "basic")
         effective_mode = normalize_workflow_mode(workflow_mode, default=normalize_workflow_mode(configured_mode))
         effective_content_profile = normalize_content_profile(content_profile)

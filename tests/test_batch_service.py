@@ -143,8 +143,8 @@ def test_batch_propagates_effective_workflow_to_children(tmp_path) -> None:
     batch = BatchRegistry(tasks).create(tmp_path, content_profile="jav")
     wait_until(lambda: batch.status == TaskStatus.FINISHED)
 
-    assert batch.workflow_mode == "advanced"
-    assert tasks.kwargs[0]["workflow_mode"] == "advanced"
+    assert batch.workflow_mode == "single_track"
+    assert tasks.kwargs[0]["workflow_mode"] == "single_track"
     assert batch.content_profile == "jav"
     assert batch.snapshot()["content_profile"] == "jav"
     assert tasks.kwargs[0]["content_profile"] == "jav"

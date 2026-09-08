@@ -1,10 +1,11 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TaskList } from "./TaskList";
 
 describe("TaskList workflow badge", () => {
-  it("labels basic and advanced tasks", () => {
+  afterEach(cleanup);
+  it("shows legacy tasks without mode tiers and filters results", () => {
     render(
       <TaskList
         tasks={[
@@ -19,8 +20,10 @@ describe("TaskList workflow badge", () => {
       />,
     );
 
-    expect(screen.getAllByText("基础").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("进阶两阶段").length).toBeGreaterThan(0);
+    expect(screen.queryByText("进阶两阶段")).toBeNull();
+    expect(screen.getAllByRole("progressbar")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "已完成" }));
+    expect(screen.getByText("没有匹配的任务")).toBeTruthy();
   });
 
   it("shows the task error instead of stale stage detail", () => {

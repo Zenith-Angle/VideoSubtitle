@@ -18,7 +18,7 @@ def test_default_config_uses_project_models(config_manager: ConfigManager) -> No
     assert cfg["asr"]["engine"] == "sensevoice"
     assert cfg["asr"]["model"] == "sensevoice"
     assert cfg["asr"]["language"] == "auto"
-    assert cfg["workflow"]["mode"] == "basic"
+    assert cfg["workflow"]["mode"] == "single_track"
     assert cfg["llm"]["fallback_chain"] == ["deepseek_flash"]
     assert set(cfg["llm"]["profiles"]) == {"deepseek_flash", "local_ct2_nllb"}
     assert cfg["llm"]["profiles"]["deepseek_flash"]["provider"] == "openai-completions"
@@ -133,7 +133,7 @@ def test_legacy_default_nllb_fallback_is_removed_on_load(tmp_path) -> None:
 
     assert cfg["llm"]["fallback_chain"] == ["deepseek_flash"]
     assert cfg["translation"]["fallback_chain"] == []
-    assert cfg["workflow"]["mode"] == "basic"
+    assert cfg["workflow"]["mode"] == "single_track"
 
 
 def test_existing_empty_config_migrates_to_basic_and_persists(tmp_path) -> None:
@@ -142,8 +142,8 @@ def test_existing_empty_config_migrates_to_basic_and_persists(tmp_path) -> None:
 
     cfg = ConfigManager(AppPaths(app_root=tmp_path, config_file=config_file)).get()
 
-    assert cfg["workflow"]["mode"] == "basic"
-    assert json.loads(config_file.read_text(encoding="utf-8"))["workflow"]["mode"] == "basic"
+    assert cfg["workflow"]["mode"] == "single_track"
+    assert json.loads(config_file.read_text(encoding="utf-8"))["workflow"]["mode"] == "single_track"
 
 
 def test_update_without_workflow_keeps_current_mode(config_manager) -> None:
@@ -151,11 +151,11 @@ def test_update_without_workflow_keeps_current_mode(config_manager) -> None:
 
     cfg = config_manager.update({"translation": {"target_language": "zh"}})
 
-    assert cfg["workflow"]["mode"] == "advanced"
+    assert cfg["workflow"]["mode"] == "single_track"
 
 
 def test_update_rejects_invalid_workflow_mode(config_manager) -> None:
-    with pytest.raises(ValueError, match="basic 或 advanced"):
+    with pytest.raises(ValueError, match="single_track"):
         config_manager.update({"workflow": {"mode": "experimental"}})
 
 
@@ -455,3 +455,20 @@ def test_update_applies_same_legacy_tuning_migration_as_disk_load(config_manager
     assert cfg["translation"]["style"] == "faithful"
     assert cfg["translation"]["batch_size"] == 24
     assert cfg["translation"]["scene_gap_seconds"] == 30.0
+
+
+@pytest.mark.parametrize("mode", ["basic", "advanced", "single_track"])
+def test_legacy_pipeline_settings_normalize_to_one_workflow(config_manager, mode):
+    saved = config_manager.update({"workflow": {"mode": mode}, "json_pipeline": {"mode": mode, "correction_enabled": False, "tracks": ["old"]}})
+    assert saved["workflow"]["mode"] == saved["json_pipeline"]["mode"] == "single_track"
+    assert saved["json_pipeline"]["correction_enabled"] is True
+    assert "tracks" not in saved["json_pipeline"]
+    legacy = dict(saved)
+    legacy["workflow"] = {"mode": mode}
+    legacy["json_pipeline"] = {"mode": "basic", "correction_enabled": False, "tracks": ["old"]}
+    config_manager.paths.config_file.write_text(json.dumps(legacy), encoding="utf-8")
+    config_manager.reload()
+    persisted = json.loads(config_manager.paths.config_file.read_text(encoding="utf-8"))
+    assert persisted["workflow"]["mode"] == persisted["json_pipeline"]["mode"] == "single_track"
+    assert persisted["llm"]["profiles"] == saved["llm"]["profiles"]
+    assert "tracks" not in persisted["json_pipeline"]

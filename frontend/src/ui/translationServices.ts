@@ -57,6 +57,10 @@ export function translationServiceFingerprint(
     max_cues_per_request: profile.max_cues_per_request ?? 80,
     max_request_chars: profile.max_request_chars ?? 48_000,
     max_output_tokens: profile.max_output_tokens ?? 8_192,
+    thinking: profile.thinking || "",
+    reasoning_effort: profile.reasoning_effort || "",
+    system_prompt: profile.system_prompt || "",
+    request_retries: profile.request_retries ?? 2,
     credential_action: credentialAction,
     credential_marker: credentialAction === "replace" ? secretMarker(apiKey) : "",
   });

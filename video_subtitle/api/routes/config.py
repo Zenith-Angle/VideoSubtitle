@@ -91,6 +91,8 @@ def update_global_config(request: dict) -> dict:
     forbidden_translation = {"primary_profile", "fallback_chain", "translation_profile"} & set(translation)
     if forbidden_translation:
         raise HTTPException(status_code=400, detail="全局配置不允许修改翻译服务或链")
+    if "source_language" in translation:
+        sanitized.setdefault("asr", {})["language"] = translation["source_language"]
     manager = get_state().config
     try:
         return to_frontend_config(manager.update(sanitized))

@@ -200,12 +200,16 @@ class AdvancedPipelineService:
             configured_chain = [self.config.profile_id]
             llm["fallback_chain"] = configured_chain
         effective["llm"] = llm
+        quality = effective.get("translation", {}) or {}
+        self.context_cues = int(quality.get("context_cues", 4))
+        self.translation_instructions = str(quality.get("instructions") or "").strip()
         profiles = llm.get("profiles") if isinstance(llm.get("profiles"), Mapping) else {}
         active_profiles = [profiles.get(name) for name in configured_chain if isinstance(profiles.get(name), Mapping)]
         cue_limits = [int(profile.get("max_cues_per_request")) for profile in active_profiles if int(profile.get("max_cues_per_request") or 0) > 0]
         char_limits = [int(profile.get("max_request_chars")) for profile in active_profiles if int(profile.get("max_request_chars") or 0) > 0]
         self.max_cues_per_request = min(cue_limits) if cue_limits else 50
         self.max_request_chars = min(char_limits) if char_limits else 48_000
+        self.profile_prompt_reserve = max((len(str(p.get("system_prompt") or "").strip()) + 2 for p in active_profiles if p.get("system_prompt")), default=0)
         if completion_client is not None:
             self.completion_client = completion_client
         else:
@@ -240,9 +244,8 @@ class AdvancedPipelineService:
             check_interrupt=check_interrupt, on_chunk_complete=on_chunk_complete,
         )
 
-    @staticmethod
-    def _request_chars(system_prompt: str, prompt: str) -> int:
-        return len(system_prompt) + len(prompt)
+    def _request_chars(self, system_prompt: str, prompt: str) -> int:
+        return len(system_prompt) + len(prompt) + self.profile_prompt_reserve
 
     def _chunk_system_prompt(self, content_profile: str, stage: str = "translation") -> str:
         return "\n\n".join(
@@ -250,6 +253,7 @@ class AdvancedPipelineService:
             for part in (
                 correction_instructions(content_profile) if stage == "correction" else translation_instructions(content_profile),
                 self.config.correction_prompt.strip() if stage == "correction" else self.config.translation_prompt.strip(),
+                self.translation_instructions if stage == "translation" else "",
                 _CORRECTION_SYSTEM_PROMPT if stage == "correction" else _CHUNK_TRANSLATION_SYSTEM_PROMPT,
             )
             if part
@@ -295,7 +299,7 @@ class AdvancedPipelineService:
         source_stage: str,
     ) -> list[_TranslationChunk]:
         initial = [
-            _TranslationChunk(start, min(len(cues), start + self.max_cues_per_request), 3)
+            _TranslationChunk(start, min(len(cues), start + self.max_cues_per_request), self.context_cues)
             for start in range(0, len(cues), self.max_cues_per_request)
         ]
 
@@ -317,8 +321,8 @@ class AdvancedPipelineService:
                 return [chunk]
             if chunk.end - chunk.start > 1:
                 midpoint = chunk.start + (chunk.end - chunk.start) // 2
-                return fit(_TranslationChunk(chunk.start, midpoint, 3)) + fit(
-                    _TranslationChunk(midpoint, chunk.end, 3)
+                return fit(_TranslationChunk(chunk.start, midpoint, self.context_cues)) + fit(
+                    _TranslationChunk(midpoint, chunk.end, self.context_cues)
                 )
             if chunk.context_size > 0:
                 return fit(_TranslationChunk(chunk.start, chunk.end, chunk.context_size - 1))

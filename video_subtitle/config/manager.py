@@ -150,9 +150,16 @@ def _migrate_existing_config(config: dict[str, Any], default: dict[str, Any]) ->
         changed = True
     workflow = migrated.get("workflow")
     raw_mode = workflow.get("mode") if isinstance(workflow, dict) else None
-    if raw_mode not in WORKFLOW_MODES:
-        # Keep legacy configs on the basic workflow unless explicitly selected.
-        migrated["workflow"] = {"mode": "basic"}
+    if raw_mode != "single_track":
+        migrated["workflow"] = {"mode": "single_track"}
+        changed = True
+    pipeline = migrated.get("json_pipeline")
+    if not isinstance(pipeline, dict):
+        pipeline = {}
+        migrated["json_pipeline"] = pipeline
+    if pipeline.get("mode") != "single_track" or pipeline.get("correction_enabled") is not True or "tracks" in pipeline:
+        pipeline.update(mode="single_track", correction_enabled=True)
+        pipeline.pop("tracks", None)
         changed = True
 
     llm = migrated.setdefault("llm", {})
@@ -275,7 +282,9 @@ class ConfigManager:
         )
         workflow = normalized.setdefault("workflow", {})
         workflow["mode"] = normalize_workflow_mode(workflow.get("mode"), default="basic")
-        normalized.setdefault("json_pipeline", {}).pop("tracks", None)
+        pipeline = normalized.setdefault("json_pipeline", {})
+        pipeline.pop("tracks", None)
+        pipeline.update(mode="single_track", correction_enabled=True)
         return normalized
 
     @staticmethod
@@ -295,6 +304,8 @@ class ConfigManager:
             auth_mode = str(profile.get("auth_mode") or "bearer")
             if auth_mode not in {"bearer", "none"}:
                 raise ValueError(f"Profile {name} 的鉴权方式无效")
+            if not isinstance(profile.get("system_prompt", ""), str) or len(profile.get("system_prompt", "")) > 8000:
+                raise ValueError(f"Profile {name} 的服务补充指令不能超过 8000 字符")
             env_name = str(profile.get("api_key_env") or "").strip()
             if env_name and ENV_NAME_PATTERN.fullmatch(env_name) is None:
                 raise ValueError(f"Profile {name} 的 API Key 环境变量名无效")
@@ -351,6 +362,19 @@ class ConfigManager:
 
     @classmethod
     def _validate_config(cls, config: dict[str, Any]) -> None:
+        quality = config.get("translation", {}) or {}
+        context = quality.get("context_cues", 4)
+        if isinstance(context, bool) or not isinstance(context, int) or not 0 <= context <= 20:
+            raise ValueError("上下文字幕条数必须是 0 到 20 的整数")
+        instructions = quality.get("instructions", "")
+        glossary = quality.get("glossary", {})
+        if not isinstance(instructions, str) or len(instructions) > 8000:
+            raise ValueError("翻译要求不能超过 8000 字符")
+        if not isinstance(glossary, dict) or len(glossary) > 200 or any(
+            not isinstance(k, str) or not k.strip() or not isinstance(v, str) or not v.strip()
+            or len(k) > 200 or len(v) > 500 for k, v in glossary.items()
+        ):
+            raise ValueError("术语表最多 200 项，每项必须提供原文和译文")
         cls._validate_remote_profiles(config)
         cls._validate_completion_chain(config)
 
@@ -382,9 +406,11 @@ class ConfigManager:
         with self._lock:
             workflow = patch.get("workflow")
             if isinstance(workflow, dict) and "mode" in workflow and workflow["mode"] not in WORKFLOW_MODES:
-                raise ValueError("workflow.mode 必须是 basic 或 advanced")
+                raise ValueError("workflow.mode 必须是 single_track（兼容 basic / advanced）")
             patch = _migrate_legacy_quality_fallback(patch)
             merged = _deep_merge(self._config, patch)
+            if isinstance(patch.get("translation"), dict) and "glossary" in patch["translation"]:
+                merged["translation"]["glossary"] = copy.deepcopy(patch["translation"]["glossary"])
             self._validate_config(merged)
             candidate = self._normalize_config(
                 merged,

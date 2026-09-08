@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { defaultConfig } from "./api/client";
@@ -55,6 +55,8 @@ describe("App control states", () => {
     render(<App />);
 
     expect(screen.getByText("后端操作失败")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "处理偏好" }));
+    fireEvent.click(screen.getByText("本地模型与运行环境"));
     expect(screen.getByDisplayValue("http://127.0.0.1:18923")).toHaveProperty("readOnly", true);
   });
 

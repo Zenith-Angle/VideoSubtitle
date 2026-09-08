@@ -12,12 +12,12 @@ const draft: DraftTask = {
 describe("task workflow settings", () => {
   it("falls back to basic when a legacy config has no workflow block", () => {
     const config = mergeConfig({ workflow: undefined });
-    expect(config.workflow.mode).toBe("basic");
+    expect(config.workflow.mode).toBe("single_track");
   });
 
   it("merges an explicit advanced default without losing nested defaults", () => {
     const config = mergeConfig({ workflow: { mode: "advanced" }, asr: { language: "ja" } });
-    expect(config.workflow.mode).toBe("advanced");
+    expect(config.workflow.mode).toBe("single_track");
     expect(config.asr.language).toBe("ja");
     expect(config.asr.engine).toBe(defaultConfig.asr.engine);
   });
@@ -30,7 +30,7 @@ describe("task workflow settings", () => {
       translation: { ...defaultConfig.translation, source_language: "auto" },
     }, { ...draft, workflowMode: "advanced", asrPreset: "large-v3-turbo", sourceLanguage: "ja" });
 
-    expect(settings.workflowMode).toBe("advanced");
+    expect(settings.workflowMode).toBe("single_track");
     expect(settings.asrPreset.value).toBe("large-v3-turbo");
     expect(settings.sourceLanguage).toBe("ja");
   });
@@ -42,7 +42,7 @@ describe("task workflow settings", () => {
       translation: { ...defaultConfig.translation, source_language: "auto" },
     }, { ...draft, asrPreset: "whisperx-silero-optimized", sourceLanguage: "ja" });
 
-    expect(payload.workflow_mode).toBe("advanced");
+    expect(payload.workflow_mode).toBe("single_track");
     expect(payload.asr_preset).toBe("whisperx-silero-optimized");
     expect(payload.source_language).toBe("ja");
     expect(payload.input_path).toBe(draft.inputPath);
@@ -61,7 +61,7 @@ describe("task workflow settings", () => {
       { ...draft, mode: "subtitle", workflowMode: "advanced" },
     );
 
-    expect(payload.workflow_mode).toBe("advanced");
+    expect(payload.workflow_mode).toBe("single_track");
   });
 
   it("renders the whole-film correction stage and advanced workflow precisely", () => {
@@ -72,7 +72,7 @@ describe("task workflow settings", () => {
       stage_progress: 50,
     };
 
-    expect(workflowModeLabel("advanced")).toBe("进阶两阶段");
+    expect(workflowModeLabel("advanced")).toBe("单音轨翻译");
     expect(stageLabel("asr_reconciling")).toBe("原文 AI 纠正");
     expect(taskStageDetail(task, 50, 43)).toBe("50% · 原文 AI 纠正");
     expect(taskProgressCaption(task, 43)).toBe("原文 AI 纠正 50%");

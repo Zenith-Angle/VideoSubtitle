@@ -9,7 +9,7 @@ export type TaskStatus =
   | "cancelled";
 
 export type TaskKind = "video" | "audio" | "subtitle" | "batch";
-export type WorkflowMode = "basic" | "advanced";
+export type WorkflowMode = "single_track" | "basic" | "advanced";
 export type ContentProfile = "general" | "jav";
 
 export interface HealthResponse {
@@ -173,6 +173,9 @@ export interface AppConfig {
   asr: AsrSettings;
   translation: {
     enabled: boolean;
+    context_cues?: number;
+    instructions?: string;
+    glossary?: Record<string, string>;
     source_language: string;
     target_language: string;
     primary_profile: string;

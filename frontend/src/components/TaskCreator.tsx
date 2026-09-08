@@ -1,9 +1,18 @@
-import { FileText, FilePlus2, FolderOpen, Headphones, Loader2, Video, WandSparkles } from "lucide-react";
+import { FilePlus2, FolderOpen, Loader2, WandSparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { AppConfig, SubtitleTaskRequest } from "../api/types";
-import { asrPresets, buildTaskPayload, hasKnownFileExtension, inferTaskMode, languages, pickPath, resolveTaskSettings, resolveWorkflowMode, type DraftTask, type TaskMode } from "../ui/taskHelpers";
+import {
+  asrPresets,
+  buildTaskPayload,
+  hasKnownFileExtension,
+  inferTaskMode,
+  languages,
+  pickPath,
+  resolveTaskSettings,
+  type DraftTask,
+} from "../ui/taskHelpers";
 import { LocalPathBrowser } from "./LocalPathBrowser";
 
 const desktop = isTauri();
@@ -28,23 +37,30 @@ export function TaskCreator({
     target: "input" | "output";
   }>();
   const [dragActive, setDragActive] = useState(false);
-  const [dropHint, setDropHint] = useState("拖入视频、音频或 SRT 字幕");
   const resolvedSettings = resolveTaskSettings(config, draft);
 
-  function applyInputPath(path: string, forceInfer = true) {
+  function applyInputPath(path: string, forceInfer = true, directory = false) {
     setPathError(undefined);
-    const nextPath = path.trim();
+    const nextPath = path.trim().replace(/^"(.*)"$/, "$1");
     if (!nextPath) {
       setDraft({ ...draft, inputPath: path });
       return;
     }
 
-    const nextMode = forceInfer || hasKnownFileExtension(nextPath) ? inferTaskMode(nextPath, draft.mode) : draft.mode;
+    const nextMode =
+      directory || (!forceInfer && draft.mode === "batch")
+        ? "batch"
+        : forceInfer || hasKnownFileExtension(nextPath)
+          ? inferTaskMode(nextPath, draft.mode)
+          : draft.mode;
     setDraft({ ...draft, inputPath: nextPath, mode: nextMode });
-    setDropHint(nextMode === "subtitle" ? "已识别为字幕任务" : nextMode === "audio" ? "已识别为音频任务" : nextMode === "video" ? "已识别为视频任务" : "已识别为批量目录");
   }
 
-  async function selectPath(target: "input" | "output", directory: boolean, initialPath: string) {
+  async function selectPath(
+    target: "input" | "output",
+    directory: boolean,
+    initialPath: string,
+  ) {
     if (!desktop) {
       setBrowserPicker({ directory, initialPath, target });
       return;
@@ -54,7 +70,7 @@ export function TaskCreator({
     try {
       const selected = await pickPath(directory);
       if (selected) {
-        if (target === "input") applyInputPath(selected, true);
+        if (target === "input") applyInputPath(selected, true, directory);
         else setDraft({ ...draft, outputDir: selected });
       }
     } catch (error) {
@@ -74,7 +90,6 @@ export function TaskCreator({
         .onDragDropEvent((event) => {
           if (event.payload.type === "over") {
             setDragActive(true);
-            setDropHint("释放后自动识别任务类型");
             return;
           }
 
@@ -88,7 +103,6 @@ export function TaskCreator({
           }
 
           setDragActive(false);
-          setDropHint("拖入视频、音频或 SRT 字幕");
         })
         .then((dispose) => {
           if (disposed) {
@@ -128,121 +142,216 @@ export function TaskCreator({
   }
 
   return (
-    <section className="panel task-creator">
-      <div className="section-heading">
-        <FilePlus2 size={18} />
-        <h2>任务创建</h2>
-      </div>
-      <div className="segmented workflow-segmented" aria-label="工作流模式">
-        {(["basic", "advanced"] as const).map((workflowMode) => (
+    <section className="import-card">
+      <div className="card-heading">
+        <div>
+          <span className="overline">01 / INPUT</span>
+          <h2>从一份素材开始</h2>
+        </div>
+        <div className="segmented" aria-label="导入范围">
           <button
-            key={workflowMode}
-            className={resolveWorkflowMode(config, draft) === workflowMode ? "active" : ""}
-            onClick={() => setDraft({ ...draft, workflowMode })}
             type="button"
+            className={draft.mode !== "batch" ? "active" : ""}
+            onClick={() => setDraft({ ...draft, mode: "video", inputPath: "" })}
           >
-            {workflowMode === "basic" ? "基础" : "进阶"}
+            单个文件
           </button>
-        ))}
+          <button
+            type="button"
+            className={draft.mode === "batch" ? "active" : ""}
+            onClick={() => setDraft({ ...draft, mode: "batch", inputPath: "" })}
+          >
+            批量目录
+          </button>
+        </div>
       </div>
-      <p className="field-hint">音视频只识别一轨。基础模式直接翻译；进阶模式先纠正原文再翻译。关闭翻译时仅输出原文。</p>
-      {desktop ? <div
-          className={`drop-zone ${dragActive ? "active" : ""}`}
-          onDragEnter={(event) => {
-            event.preventDefault();
-            setDragActive(true);
-          }}
-          onDragOver={(event) => {
-            event.preventDefault();
-            setDragActive(true);
-          }}
-          onDragLeave={() => setDragActive(false)}
+      <div className={`import-zone ${dragActive ? "active" : ""}`}>
+        <div className="import-glyph">
+          <FilePlus2 size={32} strokeWidth={1.4} />
+        </div>
+        <h3>
+          {draft.inputPath
+            ? draft.inputPath.split(/[\\/]/).pop()
+            : desktop
+              ? "拖入素材，或选择文件"
+              : "选择本机素材，开始制作字幕"}
+        </h3>
+        <p>
+          {draft.mode === "batch"
+            ? "扫描目录中的视频、音频和 SRT，逐个生成字幕。"
+            : "支持视频、音频和 SRT 字幕，自动识别素材类型。"}
+        </p>
+        <button
+          type="button"
+          className="button-secondary"
+          disabled={picking}
+          onClick={() =>
+            void selectPath("input", draft.mode === "batch", draft.inputPath)
+          }
         >
-          {draft.mode === "subtitle" ? <FileText size={20} /> : draft.mode === "audio" ? <Headphones size={20} /> : draft.mode === "video" ? <Video size={20} /> : <FolderOpen size={20} />}
+          {picking ? (
+            <Loader2 size={17} className="spin" />
+          ) : (
+            <FolderOpen size={17} />
+          )}
+          {draft.mode === "batch" ? "选择本机目录" : "选择本机文件"}
+        </button>
+        <div className="format-list">
+          <span>MP4 / MKV / MOV</span>
+          <span>WAV / MP3 / FLAC</span>
+          <span>SRT</span>
+        </div>
+      </div>
+      <label className="field input-path">
+        <span>
+          {draft.mode === "batch" ? "本机目录路径" : "本机文件路径"}
+          <small>也可以直接粘贴路径</small>
+        </span>
+        <input
+          aria-label={draft.mode === "batch" ? "本机目录路径" : "本机文件路径"}
+          value={draft.inputPath}
+          onChange={(event) => applyInputPath(event.target.value, false)}
+          placeholder={
+            draft.mode === "batch" ? "E:\\媒体目录" : "E:\\媒体\\video.mp4"
+          }
+        />
+      </label>
+      {pathError ? (
+        <div className="notice error" role="alert">
+          {pathError}
+        </div>
+      ) : null}
+      <div className="import-settings">
+        <div className="card-heading">
           <div>
-            <strong>{dropHint}</strong>
-            <span>{draft.inputPath ? draft.inputPath : "支持 mp4、mkv、mov、avi、mp3、wav、m4a、m4s、flac、srt；目录会作为批量任务处理"}</span>
+            <span className="overline">02 / PROCESS</span>
+            <h2>本次处理</h2>
           </div>
-        </div> : null}
-      <div className="segmented">
-        {(["video", "audio", "subtitle", "batch"] as TaskMode[]).map((mode) => (
-          <button
-            key={mode}
-            className={draft.mode === mode ? "active" : ""}
-            onClick={() => {
-              setDraft({ ...draft, inputPath: "", mode });
-            }}
-            type="button"
-          >
-            {mode === "video" ? "视频" : mode === "audio" ? "音频" : mode === "subtitle" ? "字幕" : "批量"}
-          </button>
-        ))}
-      </div>
-      <label className="field">
-        <span>{draft.mode === "batch" ? "本机目录路径" : "本机文件路径"}</span>
-        <div className="path-row">
-          <input value={draft.inputPath} onChange={(event) => applyInputPath(event.target.value, false)} placeholder={draft.mode === "batch" ? "E:\\媒体目录" : "E:\\媒体\\video.mp4"} />
-          <button className="icon-button" type="button" disabled={picking} onClick={() => void selectPath(
-            "input",
-            draft.mode === "batch",
-            draft.inputPath,
-          )} aria-label={draft.mode === "batch" ? "选择本机目录" : "选择本机文件"} title={draft.mode === "batch" ? "选择本机目录" : "选择本机文件"}>
-            {picking ? <Loader2 size={18} className="spin" /> : draft.mode === "batch" ? <FolderOpen size={18} /> : draft.mode === "audio" ? <Headphones size={18} /> : <Video size={18} />}
-          </button>
+          <span className="subtle-badge">
+            {draft.mode === "subtitle" ? "已有字幕 · 跳过识别" : "只识别一次"}
+          </span>
         </div>
-        {pathError ? <span className="field-error" role="alert">{pathError}</span> : null}
-      </label>
-      <div className="task-options">
-        <label className="field">
-          <span>ASR Preset</span>
-          <select
-            value={resolvedSettings.asrPreset.value}
-            disabled={draft.mode === "subtitle"}
-            onChange={(event) => setDraft({ ...draft, asrPreset: event.target.value })}
-            aria-label="任务 ASR Preset"
-          >
-            {asrPresets.map((preset) => <option key={preset.value} value={preset.value}>{preset.label}</option>)}
-          </select>
-        </label>
-        <label className="field">
-          <span>识别语言</span>
-          <select
-            value={resolvedSettings.sourceLanguage}
-            onChange={(event) => setDraft({ ...draft, sourceLanguage: event.target.value })}
-            aria-label="任务识别语言"
-          >
-            {languages.map((language) => <option key={language.value} value={language.value}>{language.label}</option>)}
-          </select>
-        </label>
-      </div>
-      <label className="field">
-        <span>临时文件位置</span>
-        <div className="path-row">
-          <input value={draft.outputDir} onChange={(event) => setDraft({ ...draft, outputDir: event.target.value })} placeholder="留空会在输入目录创建“字幕临时文件”" />
-          <button className="icon-button" type="button" disabled={picking} onClick={() => void selectPath(
-            "output",
-            true,
-            draft.outputDir,
-          )} aria-label="选择临时文件位置" title="选择临时文件位置">
-            {picking ? <Loader2 size={18} className="spin" /> : <FolderOpen size={18} />}
-          </button>
+        <div className="form-grid three">
+          <label className="field">
+            <span>识别模型</span>
+            <select
+              aria-label="任务 ASR Preset"
+              value={resolvedSettings.asrPreset.value}
+              disabled={draft.mode === "subtitle"}
+              onChange={(e) =>
+                setDraft({ ...draft, asrPreset: e.target.value })
+              }
+            >
+              {asrPresets.map((p) => (
+                <option value={p.value} key={p.value}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>原文语言</span>
+            <select
+              aria-label="任务识别语言"
+              value={resolvedSettings.sourceLanguage}
+              onChange={(e) =>
+                setDraft({ ...draft, sourceLanguage: e.target.value })
+              }
+            >
+              {languages.map((l) => (
+                <option key={l.value} value={l.value}>
+                  {l.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>内容语境</span>
+            <select
+              aria-label="内容语境"
+              value={draft.contentProfile || "general"}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  contentProfile: e.target.value as "general" | "jav",
+                })
+              }
+            >
+              <option value="general">通用对白</option>
+              <option value="jav">JAV 对白</option>
+            </select>
+          </label>
         </div>
-      </label>
-      <button className="primary-action" type="button" disabled={busy || !draft.inputPath.trim()} onClick={submit}>
-        {busy ? <Loader2 size={18} className="spin" /> : <WandSparkles size={18} />}
-        创建任务
-      </button>
-      {browserPicker ? <LocalPathBrowser
-        backendUrl={config.backend_url}
-        directory={browserPicker.directory}
-        initialPath={browserPicker.initialPath}
-        onClose={() => setBrowserPicker(undefined)}
-        onSelect={(path) => {
-          if (browserPicker.target === "input") applyInputPath(path, true);
-          else setDraft({ ...draft, outputDir: path });
-          setBrowserPicker(undefined);
-        }}
-      /> : null}
+        <details className="import-output">
+          <summary>
+            输出与中间文件 <span>最终字幕保存在素材旁</span>
+          </summary>
+          <label className="field">
+            <span>临时文件位置</span>
+            <div className="path-row">
+              <input
+                value={draft.outputDir}
+                onChange={(e) =>
+                  setDraft({ ...draft, outputDir: e.target.value })
+                }
+                placeholder="留空会在输入目录创建“字幕临时文件”"
+              />
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="选择临时文件位置"
+                onClick={() => void selectPath("output", true, draft.outputDir)}
+              >
+                <FolderOpen size={17} />
+              </button>
+            </div>
+          </label>
+          <p className="field-hint">
+            原始字幕、纠正记录与译文 JSON 单独保留，便于后续校对和重新处理。
+          </p>
+        </details>
+      </div>
+      <div className="import-footer">
+        <div>
+          <strong>
+            {config.translation.enabled
+              ? `输出${languages.find((l) => l.value === config.translation.target_language)?.label || config.translation.target_language}字幕`
+              : "仅生成原文字幕"}
+          </strong>
+          <span>
+            {config.translation.enabled
+              ? "语境纠正 → 忠实翻译 → 完整性校验"
+              : "远程翻译已关闭，可在处理偏好中开启"}
+          </span>
+        </div>
+        <button
+          className="primary-action"
+          type="button"
+          disabled={busy || !draft.inputPath.trim()}
+          onClick={submit}
+        >
+          {busy ? (
+            <Loader2 size={18} className="spin" />
+          ) : (
+            <WandSparkles size={18} />
+          )}
+          创建任务
+        </button>
+      </div>
+      {browserPicker ? (
+        <LocalPathBrowser
+          backendUrl={config.backend_url}
+          directory={browserPicker.directory}
+          initialPath={browserPicker.initialPath}
+          onClose={() => setBrowserPicker(undefined)}
+          onSelect={(path) => {
+            if (browserPicker.target === "input")
+              applyInputPath(path, true, browserPicker.directory);
+            else setDraft({ ...draft, outputDir: path });
+            setBrowserPicker(undefined);
+          }}
+        />
+      ) : null}
     </section>
   );
 }

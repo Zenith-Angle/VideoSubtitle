@@ -2,7 +2,7 @@
   "config_version": 2,
   "theme": "system",
   "workflow": {
-    "mode": "basic"
+    "mode": "single_track"
   },
   "llm": {
     "timeout": 180,
@@ -59,8 +59,8 @@
     "beam_size": 5
   },
   "json_pipeline": {
-    "mode": "basic",
-    "correction_enabled": false,
+    "mode": "single_track",
+    "correction_enabled": true,
     "profile_id": "deepseek_flash",
     "schema_version": "advanced-subtitle-v1",
     "timeout_seconds": 900,
@@ -101,7 +101,10 @@
       "long_text_chars": 32,
       "max_window_cues": 40,
       "merge_candidate_gap_cues": 6
-    }
+    },
+    "context_cues": 4,
+    "instructions": "",
+    "glossary": {}
   },
   "paths": {
     "ffmpeg_path": "",

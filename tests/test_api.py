@@ -24,7 +24,7 @@ def test_health_config_and_models(app) -> None:
     cfg = client.get("/api/config").json()
     assert cfg["asr"]["preset"] == "sensevoice-optimized"
     assert cfg["asr"]["engine"] == "sensevoice"
-    assert cfg["workflow"]["mode"] == "basic"
+    assert cfg["workflow"]["mode"] == "single_track"
     models = client.get("/api/models").json()
     assert any(item["key"] == "large-v3-turbo" for item in models)
     assert any(item["key"] == "sensevoice-optimized" for item in models)
@@ -933,3 +933,29 @@ def test_standalone_batch_api_propagates_content_profile(app, tmp_path, monkeypa
     assert response.status_code == 200
     assert captured["content_profile"] == "jav"
     assert response.json()["content_profile"] == "jav"
+
+
+def test_global_quality_settings_roundtrip_and_glossary_clear(app):
+    client = authenticated_client(app)
+    response = client.put("/api/config/global", json={"translation": {
+        "source_language": "ja", "context_cues": 6, "instructions": "保持口语", "glossary": {"Atlas": "阿特拉斯"},
+    }})
+    assert response.status_code == 200
+    saved = response.json()
+    assert saved["asr"]["language"] == saved["translation"]["source_language"] == "ja"
+    assert saved["translation"]["context_cues"] == 6
+    assert saved["translation"]["instructions"] == "保持口语"
+    assert client.get("/api/config").json()["translation"]["glossary"] == {"Atlas": "阿特拉斯"}
+    cleared = client.put("/api/config/global", json={"translation": {"glossary": {}}})
+    assert cleared.status_code == 200
+    assert cleared.json()["translation"]["glossary"] == {}
+    assert client.get("/api/config").json()["translation"]["glossary"] == {}
+
+
+@pytest.mark.parametrize("patch", [{"context_cues": 21}, {"context_cues": True}, {"instructions": "x" * 8001}, {"glossary": {"a": ""}}])
+def test_invalid_quality_settings_do_not_mutate_saved_state(app, patch):
+    client = authenticated_client(app)
+    before = client.get("/api/config").json()["translation"]
+    response = client.put("/api/config/global", json={"translation": patch})
+    assert response.status_code == 400
+    assert client.get("/api/config").json()["translation"] == before

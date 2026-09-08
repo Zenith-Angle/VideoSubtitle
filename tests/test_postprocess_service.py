@@ -67,7 +67,8 @@ def test_reprocess_existing_json_never_changes_source_and_publishes_exact_video_
     )
 
     assert result.cue_count == 3
-    assert result.completion_requests == 2
+    assert result.completion_requests == 4
+    assert Path(result.corrected_json).is_file()
     assert result.source_unchanged is True
     assert Path(result.published_srt) == media.with_suffix(".srt")
     assert Path(result.published_srt).is_file()
@@ -159,3 +160,31 @@ def _postprocess_inputs(tmp_path: Path) -> tuple[ConfigManager, Path, Path]:
         encoding="utf-8",
     )
     return manager, media, source
+
+
+def test_reprocess_uses_correction_and_saved_quality_settings(tmp_path):
+    manager, media, source = _postprocess_inputs(tmp_path)
+    manager.update({"translation": {"glossary": {"Atlas": "阿特拉斯"}, "instructions": "Keep speech natural."}})
+    requests = []
+    class Capture(EchoTranslation):
+        def complete(self, prompt, **kwargs):
+            requests.append((json.loads(prompt), kwargs))
+            return super().complete(prompt, **kwargs)
+    result = reprocess_translation_from_json(manager, source_json=source, media_path=media, profile_id="remote", completion_client=Capture())
+    assert [p["task"] for p, _ in requests] == ["subtitle_correction_chunk", "subtitle_translation_chunk"]
+    assert all(p["glossary"] == {"Atlas": "阿特拉斯"} for p, _ in requests)
+    assert "Keep speech natural." in requests[-1][1]["system_prompt"]
+    assert result.completion_requests == 2
+
+
+def test_reprocess_rejects_correction_output_collision_before_request(tmp_path):
+    manager, media, _ = _postprocess_inputs(tmp_path)
+    layout = build_output_layout(media, task_id="same-run").ensure()
+    source = layout.run_dir / f"{media.stem}_corrected.json"
+    original = json.dumps(document_from_segments([SubtitleSegment(1, 1, 2, "original", "ja")]))
+    source.write_text(original, encoding="utf-8")
+    completion = EchoTranslation()
+    with pytest.raises(ValueError, match="冲突"):
+        reprocess_translation_from_json(manager, source_json=source, media_path=media, profile_id="remote", task_id="same-run", completion_client=completion)
+    assert completion.calls == 0
+    assert source.read_text(encoding="utf-8") == original

@@ -1,3 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="VideoSubtitle">
-  <image href="videosubtitle-icon.png" width="1024" height="1024" preserveAspectRatio="xMidYMid meet"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="VideoSubtitle 字幕工作室">
+  <rect x="48" y="48" width="928" height="928" rx="242" fill="#246348"/>
+  <path d="M290 278H734Q794 278 794 338V620Q794 680 734 680H458L320 784V680H290Q230 680 230 620V338Q230 278 290 278Z" fill="none" stroke="#f4f8ef" stroke-width="46" stroke-linejoin="round"/>
+  <g stroke="#f4f8ef" stroke-width="44" stroke-linecap="round">
+    <path d="M330 450V512M421 405V557M512 367V595M603 405V557M694 450V512"/>
+  </g>
+  <path d="M493 792H694" fill="none" stroke="#afd4b2" stroke-width="42" stroke-linecap="round"/>
 </svg>
