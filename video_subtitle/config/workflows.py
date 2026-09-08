@@ -15,7 +15,7 @@ def normalize_workflow_mode(value: object, *, default: str = "single_track") -> 
 def workflow_config_patch(mode: object = None) -> dict[str, Any]:
     return {
         "workflow": {"mode": "single_track"},
-        "json_pipeline": {"mode": "single_track", "correction_enabled": True},
+        "json_pipeline": {"mode": "single_track", "correction_enabled": False},
         "translation": {"subtitle_planning": {
             "enabled": False, "preprocess_enabled": False,
             "postprocess_enabled": False, "predictive_completion": False,

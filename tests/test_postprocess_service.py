@@ -67,8 +67,8 @@ def test_reprocess_existing_json_never_changes_source_and_publishes_exact_video_
     )
 
     assert result.cue_count == 3
-    assert result.completion_requests == 4
-    assert Path(result.corrected_json).is_file()
+    assert result.completion_requests == 2
+    assert result.corrected_json == ""
     assert result.source_unchanged is True
     assert Path(result.published_srt) == media.with_suffix(".srt")
     assert Path(result.published_srt).is_file()
@@ -162,7 +162,7 @@ def _postprocess_inputs(tmp_path: Path) -> tuple[ConfigManager, Path, Path]:
     return manager, media, source
 
 
-def test_reprocess_uses_correction_and_saved_quality_settings(tmp_path):
+def test_reprocess_uses_direct_translation_and_saved_quality_settings(tmp_path):
     manager, media, source = _postprocess_inputs(tmp_path)
     manager.update({"translation": {"glossary": {"Atlas": "阿特拉斯"}, "instructions": "Keep speech natural."}})
     requests = []
@@ -171,10 +171,10 @@ def test_reprocess_uses_correction_and_saved_quality_settings(tmp_path):
             requests.append((json.loads(prompt), kwargs))
             return super().complete(prompt, **kwargs)
     result = reprocess_translation_from_json(manager, source_json=source, media_path=media, profile_id="remote", completion_client=Capture())
-    assert [p["task"] for p, _ in requests] == ["subtitle_correction_chunk", "subtitle_translation_chunk"]
+    assert [p["task"] for p, _ in requests] == ["subtitle_translation_chunk"]
     assert all(p["glossary"] == {"Atlas": "阿特拉斯"} for p, _ in requests)
     assert "Keep speech natural." in requests[-1][1]["system_prompt"]
-    assert result.completion_requests == 2
+    assert result.completion_requests == 1
 
 
 def test_reprocess_rejects_correction_output_collision_before_request(tmp_path):

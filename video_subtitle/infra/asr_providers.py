@@ -60,6 +60,19 @@ def _clean_sensevoice_text(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _join_sensevoice_words(words: list[str]) -> str:
+    """FunASR words are words for Latin scripts but characters for CJK."""
+    text = ""
+    for word in words:
+        token = word.strip()
+        if not token:
+            continue
+        if text and re.search(r"[A-Za-z0-9.,!?;:]$", text) and re.match(r"[A-Za-z0-9]", token):
+            text += " "
+        text += token
+    return text
+
+
 def _split_words_by_time(words: list[str], timestamps: list[Any], base_start: float = 0.0) -> list[AsrSegment]:
     pieces: list[AsrSegment] = []
     current_words: list[str] = []
@@ -74,7 +87,7 @@ def _split_words_by_time(words: list[str], timestamps: list[Any], base_start: fl
             current_start = start
         current_words.append(word)
         current_end = end
-        joined = "".join(current_words)
+        joined = _join_sensevoice_words(current_words)
         duration = (current_end or start) - current_start
         # SenseVoice 返回的是 word/token 级时间戳，这里按字幕阅读长度重新聚合，避免产生过碎字幕。
         if duration >= 4.0 or len(joined) >= 42 or re.search(r"[。！？!?]$", joined):
@@ -89,7 +102,7 @@ def _split_words_by_time(words: list[str], timestamps: list[Any], base_start: fl
             current_start = None
             current_end = None
     if current_words and current_start is not None:
-        joined = "".join(current_words)
+        joined = _join_sensevoice_words(current_words)
         pieces.append(
             AsrSegment(
                 start=current_start,

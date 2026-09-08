@@ -20,7 +20,7 @@ def test_health_config_and_models(app) -> None:
     health = client.get("/api/health").json()
     assert health["status"] == "online"
     assert health["legacy_status"] == "ok"
-    assert health["version"] == "0.2.0"
+    assert health["version"] == "0.2.1"
     cfg = client.get("/api/config").json()
     assert cfg["asr"]["preset"] == "sensevoice-optimized"
     assert cfg["asr"]["engine"] == "sensevoice"
@@ -959,3 +959,22 @@ def test_invalid_quality_settings_do_not_mutate_saved_state(app, patch):
     response = client.put("/api/config/global", json={"translation": patch})
     assert response.status_code == 400
     assert client.get("/api/config").json()["translation"] == before
+
+
+def test_task_api_inherits_saved_glossary_and_allows_explicit_empty(app, config_manager, tmp_path, monkeypatch):
+    from video_subtitle.api.deps import get_state
+    from video_subtitle.services.task_service import TaskService
+    source = tmp_path / "glossary.srt"
+    source.write_text("1\n00:00:00,000 --> 00:00:01,000\nAtlas\n", encoding="utf-8")
+    config_manager.update({"translation": {"glossary": {"Atlas": "阿特拉斯"}}})
+    seen = []
+    def capture(self, path, language, glossary, callbacks):
+        seen.append(glossary)
+        raise RuntimeError("test stops before remote request")
+    monkeypatch.setattr(TaskService, "run_subtitle", capture)
+    client = authenticated_client(app)
+    for extra in ({}, {"glossary": {}}):
+        response = client.post("/api/tasks", json={"input_path": str(source), **extra})
+        assert response.status_code == 200
+        get_state().tasks.get(response.json()["task_id"]).thread.join(timeout=5)
+    assert seen == [{"Atlas": "阿特拉斯"}, {}]

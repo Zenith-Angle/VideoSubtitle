@@ -74,6 +74,9 @@ def test_real_pipeline_from_one_asr_or_srt_preserves_source_and_publishes(
 
     def transcribe(*args, **kwargs):
         calls.append(kwargs.get('asr_config_override'))
+        for pct in (0, 50, 100):
+            args[1](pct, '识别测试')
+            assert callbacks.progress.overall_progress == 15 + round(30 * pct / 100)
         return [SubtitleSegment(1, 0, 1, 'hello', 'en')]
 
     monkeypatch.setattr(service.asr, 'transcribe', transcribe)
@@ -83,15 +86,16 @@ def test_real_pipeline_from_one_asr_or_srt_preserves_source_and_publishes(
     result = (service.run_subtitle(source, 'en', None, callbacks) if kind == 'subtitle'
               else getattr(service, 'run_' + kind)(source, None, callbacks))
     assert len(calls) == (0 if kind == 'subtitle' else 1)
-    assert len(completion.calls) == 2
+    assert len(completion.calls) == 1
     assert source.read_bytes() == original_bytes
     assert 'hello' in result.original_srt.read_text(encoding='utf-8')
     assert '校正译文' in result.chinese_srt.read_text(encoding='utf-8')
     assert '00:00:00,000 --> 00:00:01,000' in result.chinese_srt.read_text(encoding='utf-8')
     summary = result.processing_summary['json_pipeline']
     assert summary['completion_requests'] == len(completion.calls)
-    assert completion.calls[1][0]['core_document']['cues'][0]['text'] == '校正译文'
-    assert summary['correction']['cue_count'] == 1
+    assert completion.calls[0][0]['task'] == 'subtitle_translation_chunk'
+    assert 'correction' not in summary
+    assert len(completion.calls) == 1
     if kind != 'subtitle':
         assert not audio.exists()
 

@@ -209,7 +209,7 @@ export function ConfigPanel({
         <div className="settings-description">
           <span className="overline">03 / LOCAL ENGINE</span>
           <h2>本地识别</h2>
-          <p>音视频只运行一次所选模型。已有 SRT 直接进入纠正与翻译。</p>
+          <p>音视频只运行一次所选模型。已有 SRT 直接进入上下文翻译。</p>
         </div>
         <div className="form-grid">
           <label className="field">

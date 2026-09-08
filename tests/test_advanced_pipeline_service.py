@@ -230,7 +230,7 @@ def test_chunked_translation_preserves_manifest_and_uses_read_only_context():
         assert len(payload["core_document"]["cues"]) <= 2
         assert len(payload["context_before"]) <= 4
         assert len(payload["context_after"]) <= 4
-        assert "only the text field" in options["system_prompt"]
+        assert "only id and text" in options["system_prompt"]
         assert options["thinking"] is None
         assert options["reasoning_effort"] is None
         assert options["max_tokens"] is None
@@ -250,8 +250,8 @@ def test_chunked_translation_accepts_a_bare_cues_array_after_manifest_validation
 @pytest.mark.parametrize(
     "mutate",
     [
-        lambda cues: [cues[0], dict(cues[1], id=cues[0]["id"])],
-        lambda cues: list(reversed(cues)),
+        lambda cues: [dict(cue, id=0) for cue in cues],
+        lambda cues: [dict(cue, id=cue["id"] + 1) for cue in reversed(cues)],
         lambda cues: [dict(cue, start_ms=cue["start_ms"] + 1) for cue in cues],
         lambda cues: cues[:-1],
     ],
@@ -277,7 +277,7 @@ def test_translation_character_budget_counts_system_prompt_and_glossary():
         source,
         content_profile="jav",
         source_stage="basic",
-        glossary={"术语": "译法" * 1_400},
+        glossary={"术语": "译法" * 1_080},
     )
 
     assert result.completion_requests > 1
@@ -303,3 +303,68 @@ def test_single_cue_over_character_limit_fails_before_completion_after_context_i
         service.translate(source, content_profile="jav", source_stage="basic")
 
     assert completion.calls == []
+
+
+def test_compact_translation_retains_timestamps_and_reuses_verified_chunks(tmp_path):
+    class Compact:
+        name = "compact"
+        def __init__(self): self.calls = []
+        def complete(self, prompt, **kwargs):
+            payload = json.loads(prompt)
+            self.calls.append(payload)
+            return CompletionResponse(json.dumps({"cues": [{"id": c["id"], "text": "译文"}
+                for c in payload["core_document"]["cues"]]}), self.name, "m", finish_reason="stop")
+    source = document_from_segments([SubtitleSegment(i, i, i + .8, "hello", "en") for i in range(1, 6)])
+    client = Compact()
+    service = AdvancedPipelineService(_profile_config(), None, client)
+    first = service.translate(source, content_profile="general", checkpoint_dir=tmp_path)
+    assert len(client.calls) == 3
+    assert [c["id"] for c in client.calls[1]["previous_translations"]] == [1, 2]
+    second = service.translate(source, content_profile="general", checkpoint_dir=tmp_path)
+    assert len(client.calls) == 3
+    assert first.document == second.document
+    assert second.completion_requests == second.provider_attempts == 0
+    assert [(c["start_ms"], c["end_ms"]) for c in second.document["cues"]] == [(c["start_ms"], c["end_ms"]) for c in source["cues"]]
+    service.translation_instructions = "new instructions"
+    service.translate(source, content_profile="general", checkpoint_dir=tmp_path)
+    assert len(client.calls) == 6
+
+
+def test_failed_later_chunk_does_not_discard_saved_translation(tmp_path):
+    class Recover(ChunkEchoCompletion):
+        fail = True
+        def complete(self, prompt, **kwargs):
+            if self.fail and json.loads(prompt)["core_document"]["cues"][0]["id"] == 3:
+                raise ProviderUnavailableError("HTTP 503")
+            return super().complete(prompt, **kwargs)
+    source = document_from_segments([SubtitleSegment(i, i, i + .8, "hello", "en") for i in range(1, 5)])
+    client = Recover()
+    service = AdvancedPipelineService(_profile_config(), None, client)
+    with pytest.raises(ProviderUnavailableError, match="503"):
+        service.translate(source, content_profile="general", checkpoint_dir=tmp_path)
+    assert len(client.calls) == 1
+    client.fail = False
+    result = service.translate(source, content_profile="general", checkpoint_dir=tmp_path)
+    assert len(client.calls) == 2
+    assert len(result.segments) == 4
+    assert result.completion_requests == 1
+
+
+def test_bad_large_group_is_split_and_all_cues_are_revalidated():
+    client = ChunkEchoCompletion(lambda cues: cues[:-1] if len(cues) > 1 else cues)
+    service = AdvancedPipelineService(_profile_config(), None, client)
+    source = document_from_segments([SubtitleSegment(i, i, i + .8, "hello", "en") for i in range(1, 3)])
+    result = service.translate(source, content_profile="general")
+    assert [c["id"] for c in result.document["cues"]] == [1, 2]
+    assert result.completion_requests == result.provider_attempts == 3
+    assert service.warnings
+
+
+def test_chinese_translation_rejects_leftover_kana_but_honors_glossary():
+    service = AdvancedPipelineService({}, None, CompletionSequence([]))
+    source = _source()["cues"]
+    response = CompletionResponse(json.dumps({"cues": [{"id": 1, "text": "你好。うん"}]}), "test")
+    with pytest.raises(CompletionValidationError, match="假名"):
+        service._validate_chunk_response(response, source, language="zh")
+    document, _ = service._validate_chunk_response(response, source, language="zh", allowed_terms=("うん",))
+    assert document["cues"][0]["text"] == "你好。うん"

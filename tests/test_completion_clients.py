@@ -260,7 +260,7 @@ def test_openai_completion_uses_profile_request_defaults_without_call_overrides(
 
     assert captured[0]["json"]["max_tokens"] == 12_288
     assert captured[0]["json"]["thinking"] == {"type": "disabled"}
-    assert captured[0]["json"]["reasoning_effort"] == "high"
+    assert "reasoning_effort" not in captured[0]["json"]
     assert captured[0]["timeout"] == 77
 
 
@@ -290,3 +290,46 @@ def test_profile_prompt_is_sent_before_pipeline_contract():
     client._remote_transport = CaptureTransport()
     client.complete("input", system_prompt="Return exact cue IDs as JSON.")
     assert calls[0]["messages"][0] == {"role": "system", "content": "Preserve names.\n\nReturn exact cue IDs as JSON."}
+
+
+def test_thinking_truncation_recovers_once_without_changing_saved_budget():
+    class Transport:
+        def __init__(self): self.payloads = []
+        def post_chat_completion(self, payload, **kwargs):
+            self.payloads.append(payload)
+            if len(self.payloads) == 1:
+                return {"choices": [{"finish_reason": "length", "message": {"content": ""}}],
+                        "usage": {"completion_tokens": 8192}}
+            return {"choices": [{"finish_reason": "stop", "message": {"content": '{"cues": []}'}}]}
+    transport = Transport()
+    config = OpenAICompletionConfig('https://example.test', 'key', 'model', thinking='enabled', reasoning_effort='max')
+    client = OpenAICompatibleCompletionClient(config, remote_transport=transport)
+    chain = FallbackCompletionClient([client])
+    chain.complete('translate')
+    assert len(chain.last_attempts) == 2
+    assert chain.warnings
+    chain.complete('next chunk')
+    assert len(transport.payloads) == 3
+    assert all(p['max_tokens'] == 8192 for p in transport.payloads)
+    assert transport.payloads[1]['thinking'] == {'type': 'disabled'}
+    assert 'reasoning_effort' not in transport.payloads[1]
+    assert transport.payloads[2]['thinking'] == {'type': 'disabled'}
+    assert config.thinking == 'enabled'
+
+
+def test_unavailable_fallback_does_not_hide_repairable_primary_output():
+    from video_subtitle.infra.completion_clients import CompletionRetryableError
+    class Primary:
+        name = "primary"
+        def complete(self, *args, **kwargs): return CompletionResponse("bad", self.name)
+    class Offline:
+        name = "offline"
+        def complete(self, *args, **kwargs): raise ProviderUnavailableError("HTTP 503")
+    def invalid(response): raise CompletionValidationError("missing cues")
+    chain = FallbackCompletionClient([Primary(), Offline()])
+    with pytest.raises(CompletionRetryableError):
+        chain.complete_validated("translate", validator=invalid)
+    assert len(chain.last_attempts) == 2
+    with pytest.raises(ProviderUnavailableError) as error:
+        FallbackCompletionClient([Offline()]).complete("translate")
+    assert not isinstance(error.value, CompletionRetryableError)

@@ -519,7 +519,7 @@ class TaskService:
 
             def report_asr_progress(pct: int, detail: str, extra: dict | None = None) -> None:
                 self._pause_gate(callbacks)
-                callbacks.on_progress(45, pct, detail, extra)
+                callbacks.on_progress(15 + round(30 * max(0, min(100, pct)) / 100), pct, detail, extra)
 
             segments = self.asr.transcribe(
                 audio_path,
@@ -662,37 +662,9 @@ class TaskService:
             )
         if self.json_pipeline is None:
             raise RuntimeError("整片 JSON 翻译管线未初始化")
-        callbacks.on_stage(TaskStage.ASR_RECONCILING, "正在根据上下文纠正原始字幕")
-        corrected = self.json_pipeline.correct(
-            source_document, language=source_lang, content_profile=self.content_profile,
-            glossary=glossary, check_interrupt=lambda: self._pause_gate(callbacks),
-            on_chunk_complete=lambda done, total: callbacks.on_progress(
-                45 + round(20 * done / total), round(100 * done / total),
-                f"原文纠正 {done}/{total}",
-            ),
-        )
-        self._pause_gate(callbacks)
-        layout = self._layout_for(source_path, callbacks)
-        corrected_json = self._write_text_artifact(
-            layout.run_dir / f"{source_path.stem}_corrected.json", corrected.json_text,
-            role="corrected_json", selected_model=corrected.model,
-            source_path=source_path, callbacks=callbacks,
-        )
-        corrected_srt = self._write_srt(
-            layout.run_dir / f"{source_path.stem}_corrected.srt", list(corrected.segments),
-            translated=False, role="corrected", selected_model=corrected.model,
-            source_path=source_path, callbacks=callbacks,
-        )
-        pipeline_summary["correction"] = {
-            "json": str(corrected_json), "srt": str(corrected_srt),
-            "cue_count": len(corrected.segments), "provider": corrected.provider,
-            "model": corrected.model, "completion_requests": corrected.completion_requests,
-            "provider_attempts": corrected.provider_attempts, "attempts": list(corrected.attempts),
-        }
-        source_document = corrected.document
         callbacks.on_stage(TaskStage.TRANSLATING, "正在翻译中文字幕")
         callbacks.on_progress(
-            65,
+            45,
             0,
             "正在提交字幕 JSON（按服务限制自动分段）",
             {"total_segments": len(segments)},
@@ -702,13 +674,20 @@ class TaskService:
             content_profile=self.content_profile,
             glossary=glossary,
             target_language=self.target_language,
-            source_stage="corrected",
+            source_stage="source",
+            checkpoint_dir=self._layout_for(source_path, callbacks).publish_dir.parent / "translation-cache",
             check_interrupt=lambda: self._pause_gate(callbacks),
             on_chunk_complete=lambda done, total: callbacks.on_progress(
-                65 + round(25 * done / total), round(100 * done / total),
+                45 + round(45 * done / total), round(100 * done / total),
                 f"字幕翻译 {done}/{total}",
             ),
         )
+        review_ids = [cue["id"] for cue in translated.document["cues"] if "[听不清]" in cue["text"]]
+        pipeline_summary["review_cue_ids"] = review_ids
+        if review_ids:
+            self.json_pipeline.warnings.append(
+                f"{len(review_ids)} 条字幕存在无法可靠理解的识别片段，译文已标记 [听不清]，请对照原音复核。"
+            )
         self._selected_translation_identity = translated.model
         self._pause_gate(callbacks)
         layout = self._layout_for(source_path, callbacks)
@@ -738,8 +717,8 @@ class TaskService:
             input_type,
             callbacks,
         )
-        pipeline_summary["completion_requests"] = translated.completion_requests + pipeline_summary.get("correction", {}).get("completion_requests", 0)
-        pipeline_summary["provider_attempts"] = translated.provider_attempts + pipeline_summary.get("correction", {}).get("provider_attempts", 0)
+        pipeline_summary["completion_requests"] = translated.completion_requests
+        pipeline_summary["provider_attempts"] = translated.provider_attempts
         pipeline_summary["translation"] = {
             "provider": translated.provider,
             "model": translated.model,
@@ -764,7 +743,7 @@ class TaskService:
             language=source_lang,
             segment_count=len(translated.segments),
             elapsed=time.monotonic() - started,
-            warnings=[],
+            warnings=list(getattr(self.json_pipeline, "warnings", [])),
             processing_summary={
                 "workflow_mode": self.workflow_mode,
                 "json_pipeline": pipeline_summary,

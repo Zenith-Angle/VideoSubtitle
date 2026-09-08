@@ -33,7 +33,7 @@ const sections = [
     label: "工作台",
     icon: LayoutGrid,
     title: "让每一句，都准确传达。",
-    description: "导入素材，从一份原始字幕出发，完成语境纠正与中文翻译。",
+    description: "导入素材，一次识别，结合上下文直接翻译为中文。",
   },
   {
     id: "tasks" as Page,
@@ -148,7 +148,7 @@ export function App() {
         <div className="sidebar-note">
           <AudioLines size={20} />
           <strong>一次识别，专注表达。</strong>
-          <p>单音轨 · 语境纠正 · 忠实翻译</p>
+          <p>单音轨 · 上下文翻译 · 完整校验</p>
         </div>
         <div className="nav-footer">
           <span
@@ -233,7 +233,7 @@ export function App() {
           {page === "workspace" ? (
             <>
               <div className="workflow-strip">
-                {["导入素材", "单轨识别", "语境纠正", "翻译与导出"].map(
+                {["导入素材", "单轨识别", "上下文翻译", "校验与导出"].map(
                   (step, i) => (
                     <div key={step}>
                       <span>{String(i + 1).padStart(2, "0")}</span>

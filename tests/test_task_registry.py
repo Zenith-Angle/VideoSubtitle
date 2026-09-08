@@ -313,7 +313,7 @@ def test_advanced_workflow_forces_two_pass_json_policy(monkeypatch, config_manag
     assert cfg["translation"]["subtitle_planning"]["enabled"] is False
     assert cfg["translation"]["subtitle_planning"]["preprocess_enabled"] is False
     assert cfg["translation"]["subtitle_planning"]["postprocess_enabled"] is False
-    assert cfg["json_pipeline"]["correction_enabled"] is True
+    assert cfg["json_pipeline"]["correction_enabled"] is False
     assert cfg["json_pipeline"]["max_tokens"] == 262144
     assert "tracks" not in cfg["json_pipeline"]
     assert cfg["llm"]["fallback_chain"] == ["custom", "local"]
@@ -460,7 +460,7 @@ def test_basic_subtitle_splits_to_json_then_uses_one_whole_completion(
     assert source.read_text(encoding="utf-8") == original_text
     assert len(calls) == 1
     assert len(calls[0][0]["cues"]) >= 2
-    assert calls[0][1]["source_stage"] == "corrected"
+    assert calls[0][1]["source_stage"] == "source"
     assert result.original_srt is not None
     assert result.original_srt.is_relative_to(temp_parent / "字幕临时文件")
     assert result.original_srt.with_suffix(".json").exists()
@@ -471,7 +471,7 @@ def test_basic_subtitle_splits_to_json_then_uses_one_whole_completion(
     assert not (tmp_path / ".movie.srt.videosubtitle.json").exists()
     assert not list(tmp_path.glob("movie*.json"))
     assert "整片译文" in result.chinese_srt.read_text(encoding="utf-8")
-    assert result.processing_summary["json_pipeline"]["completion_requests"] == 2
+    assert result.processing_summary["json_pipeline"]["completion_requests"] == 1
 
 
 def test_uploaded_subtitle_uses_managed_root_for_final_and_temp_artifacts(

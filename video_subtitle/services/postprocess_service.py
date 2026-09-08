@@ -154,17 +154,13 @@ def reprocess_translation_from_json(
         completion_client=completion_client,
     )
     glossary = effective.get("translation", {}).get("glossary", {})
-    corrected = service.correct(
-        source_document, language=source_language, content_profile=content_profile, glossary=glossary,
-    )
-    layout.ensure()
-    atomic_write_text(corrected_json, corrected.json_text)
     translated = service.translate(
-        corrected.document,
+        source_document,
         content_profile=content_profile,
         target_language=target_language,
-        source_stage="corrected",
+        source_stage="source",
         glossary=glossary,
+        checkpoint_dir=layout.publish_dir.parent / "translation-cache",
     )
 
     layout.ensure()
@@ -199,10 +195,10 @@ def reprocess_translation_from_json(
         last_end_ms=translated.document["cues"][-1]["end_ms"],
         provider=translated.provider,
         model=translated.model,
-        completion_requests=corrected.completion_requests + translated.completion_requests,
-        provider_attempts=corrected.provider_attempts + translated.provider_attempts,
-        attempts=corrected.attempts + translated.attempts,
-        corrected_json=str(corrected_json),
+        completion_requests=translated.completion_requests,
+        provider_attempts=translated.provider_attempts,
+        attempts=translated.attempts,
+        corrected_json="",
     )
     atomic_write_text(summary_path, json.dumps(result.to_dict(), ensure_ascii=False, indent=2) + "\n")
     return result

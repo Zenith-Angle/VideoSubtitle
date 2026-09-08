@@ -506,7 +506,7 @@ export function TranslationServiceManager({
         <aside className="routing-card">
           <span className="overline">REQUEST ROUTING</span>
           <h2>服务调用顺序</h2>
-          <p>纠正与翻译使用同一条服务链。请求失败后，按顺序尝试备用服务。</p>
+          <p>按顺序使用首选与备用服务。思考输出截断时，本任务自动关闭思考重试；不修改保存的配置。</p>
           <div className="route-primary">
             <span>01</span>
             <div>

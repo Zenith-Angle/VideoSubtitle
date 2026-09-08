@@ -96,3 +96,12 @@ def test_sensevoice_preserves_short_token_timestamp_instead_of_forcing_overlap()
     )
 
     assert [(item.start, item.end) for item in segments] == [(0.0, 0.2), (0.25, 0.45)]
+
+
+def test_sensevoice_word_timestamps_keep_english_word_boundaries():
+    segments = _split_words_by_time(["Please", "wait", "for", "the", "doctor", "."],
+                                   [[i*150, (i+1)*150] for i in range(6)])
+    assert segments[0].text == "Please wait for the doctor."
+    assert (segments[0].start, segments[0].end) == (0, .9)
+    japanese = _split_words_by_time(["こ", "れ", "は", "猫", "。"], [[i*100,(i+1)*100] for i in range(5)])
+    assert japanese[0].text == "これは猫。"

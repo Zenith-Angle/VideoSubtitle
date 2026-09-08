@@ -307,7 +307,7 @@ export function TaskCreator({
             </div>
           </label>
           <p className="field-hint">
-            原始字幕、纠正记录与译文 JSON 单独保留，便于后续校对和重新处理。
+            保留原文、译文与已完成分组。失败后重新提交相同素材及设置，可复用已验证的译文。
           </p>
         </details>
       </div>
@@ -320,7 +320,7 @@ export function TaskCreator({
           </strong>
           <span>
             {config.translation.enabled
-              ? "语境纠正 → 忠实翻译 → 完整性校验"
+              ? "上下文翻译 → 完整性校验 → 字幕导出"
               : "远程翻译已关闭，可在处理偏好中开启"}
           </span>
         </div>

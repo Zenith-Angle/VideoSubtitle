@@ -26,6 +26,10 @@ class CompletionValidationError(ValueError):
     """A provider returned a complete response that violates the caller contract."""
 
 
+class CompletionRetryableError(ProviderUnavailableError):
+    """The output, rather than the service connection, needs a smaller retry."""
+
+
 @dataclass(frozen=True, slots=True)
 class CompletionResponse:
     text: str
@@ -115,7 +119,27 @@ class OpenAICompatibleCompletionClient:
         )
         return self._remote_transport
 
-    def complete(
+    def complete(self, prompt: str, **options) -> CompletionResponse:
+        self.recovery_attempts = []
+        if getattr(self, "_recovered_without_thinking", False) and options.get("thinking") is None:
+            options = dict(options, thinking="disabled", reasoning_effort="")
+        try:
+            return self._complete_once(prompt, **options)
+        except CompletionRetryableError as exc:
+            effective = options.get("thinking")
+            if effective is None:
+                effective = self.config.thinking
+            if effective != "enabled":
+                raise
+            self.recovery_attempts.append(CompletionAttempt(
+                self.name, self.config.model, False, str(exc), self.profile_id, "truncated", ""
+            ))
+            _check_interrupt(options.get("check_interrupt"))
+            result = self._complete_once(prompt, **dict(options, thinking="disabled", reasoning_effort=""))
+            self._recovered_without_thinking = True
+            return result
+
+    def _complete_once(
         self,
         prompt: str,
         *,
@@ -149,7 +173,7 @@ class OpenAICompatibleCompletionClient:
         effective_effort = reasoning_effort if reasoning_effort is not None else self.config.reasoning_effort
         if effective_thinking in {"enabled", "disabled"}:
             payload["thinking"] = {"type": effective_thinking}
-        if effective_effort:
+        if effective_effort and effective_thinking != "disabled":
             payload["reasoning_effort"] = effective_effort
         if response_format is not None:
             payload["response_format"] = dict(response_format)
@@ -166,6 +190,12 @@ class OpenAICompatibleCompletionClient:
             raise ProviderUnavailableError(f"{self.name} 返回缺少 choices")
         message = choices[0].get("message")
         finish_reason = str(choices[0].get("finish_reason") or "")
+        if finish_reason in {"length", "max_tokens"}:
+            usage = data.get("usage") or {}
+            count = usage.get("completion_tokens") if isinstance(usage, dict) else None
+            raise CompletionRetryableError(
+                f"{self.name} 返回 finish_reason={finish_reason}，completion 不完整 (output_tokens={count if isinstance(count, int) else 'unknown'})"
+            )
         if finish_reason != "stop":
             raise ProviderUnavailableError(
                 f"{self.name} 返回 finish_reason={finish_reason or 'missing'}，completion 不完整"
@@ -330,6 +360,7 @@ class FallbackCompletionClient:
         if not self.clients:
             raise ProviderUnavailableError("没有可用的 completion provider")
         errors: list[str] = []
+        retryable = False
         for client in self.clients:
             _check_interrupt(check_interrupt)
             provider = getattr(client, "name", client.__class__.__name__)
@@ -364,6 +395,8 @@ class FallbackCompletionClient:
             except TranslationInterrupted:
                 raise
             except CompletionValidationError as exc:
+                retryable = True
+                self.last_attempts.extend(getattr(client, "recovery_attempts", []))
                 error = str(exc)
                 errors.append(error)
                 self.last_attempts.append(
@@ -371,17 +404,26 @@ class FallbackCompletionClient:
                 )
                 continue
             except ProviderUnavailableError as exc:
+                self.last_attempts.extend(getattr(client, "recovery_attempts", []))
+                retryable = retryable or isinstance(exc, CompletionRetryableError)
                 error = str(exc)
                 errors.append(error)
                 self.last_attempts.append(
                     CompletionAttempt(provider, model, False, error, profile_id, "provider", attempt_context)
                 )
                 continue
+            recovered = getattr(client, "recovery_attempts", [])
+            self.last_attempts.extend(recovered)
+            if recovered:
+                warning = f"服务 {profile_id or model} 的思考输出达到上限；本任务已关闭该服务的思考后重试，输出预算保持不变。"
+                if warning not in self.warnings:
+                    self.warnings.append(warning)
             self.last_attempts.append(
                 CompletionAttempt(result.provider, result.model, True, "", profile_id, "", attempt_context)
             )
             return result
-        raise ProviderUnavailableError("所有 completion fallback 均失败：" + "；".join(errors[:3]))
+        error_type = CompletionRetryableError if retryable else ProviderUnavailableError
+        raise error_type("所有 completion fallback 均失败：" + "；".join(errors[:3]))
 
 
 SUPPORTED_PROVIDERS = {"ollama", "openai", "openai-compatible", "openai_compatible", "openai-completions", "openai_completions"}

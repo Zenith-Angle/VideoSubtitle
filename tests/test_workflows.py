@@ -8,7 +8,7 @@ def test_one_workflow_preserves_provider_quality_settings(mode):
     assert normalize_workflow_mode(mode) == "single_track"
     patch = workflow_config_patch(mode)
     assert patch["workflow"]["mode"] == "single_track"
-    assert patch["json_pipeline"] == {"mode": "single_track", "correction_enabled": True}
+    assert patch["json_pipeline"] == {"mode": "single_track", "correction_enabled": False}
     assert patch["llm"] == {}
     assert "tracks" not in patch["json_pipeline"]
     assert set(patch["translation"]) == {"subtitle_planning"}

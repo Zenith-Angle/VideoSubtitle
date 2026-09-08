@@ -21,7 +21,7 @@ class CreateTaskRequest(BaseModel):
     fallback_chain: list[str] | None = None
     workflow_mode: Literal["single_track", "basic", "advanced"] | None = None
     content_profile: Literal["general", "jav"] = "general"
-    glossary: dict[str, str] = Field(default_factory=dict)
+    glossary: dict[str, str] | None = None
     output_dir: str | None = None
 
     def model_post_init(self, __context) -> None:
