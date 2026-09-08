@@ -34,6 +34,7 @@ class AsrPresetSpec:
 
 
 MODEL_SPECS: dict[str, ModelSpec] = {
+    "large-v3": ModelSpec("large-v3", "faster-whisper", "large-v3", ("model.bin", "config.json", "tokenizer.json")),
     "large-v3-turbo": ModelSpec(
         name="large-v3-turbo",
         provider="faster-whisper",
@@ -67,16 +68,18 @@ MODEL_SPECS: dict[str, ModelSpec] = {
 }
 
 
-ASR_PRESET_ORDER = ("large-v3-turbo", "sensevoice-optimized", "whisperx-silero-optimized")
+ASR_PRESET_ORDER = ("large-v3", "large-v3-turbo", "sensevoice-optimized", "whisperx-silero-optimized")
 
 ASR_PRESETS: dict[str, AsrPresetSpec] = {
+    "large-v3": AsrPresetSpec("large-v3", "faster-whisper", "large-v3", ("large-v3",),
+        "Whisper Large V3", "完整 Whisper Large V3，优先保证对白识别质量。"),
     "large-v3-turbo": AsrPresetSpec(
         name="large-v3-turbo",
         provider="faster-whisper",
         model_name="large-v3-turbo",
         required_assets=("large-v3-turbo",),
         label="large-v3-turbo",
-        description="faster-whisper large-v3-turbo，本项目默认 ASR 预设。",
+        description="faster-whisper large-v3-turbo，速度优先的识别预设。",
     ),
     "sensevoice-optimized": AsrPresetSpec(
         name="sensevoice-optimized",
@@ -210,7 +213,7 @@ def resolve_asr_preset(
     engine: str | None = None,
     model: str | None = None,
 ) -> AsrPresetSpec:
-    """把新旧 ASR 配置统一解析为三种正式 preset 之一。"""
+    """把新旧 ASR 配置统一解析为正式 preset 之一。"""
 
     normalized = (preset_name or "").strip().lower().replace("_", "-")
     if normalized in ASR_PRESETS:
@@ -218,6 +221,8 @@ def resolve_asr_preset(
 
     engine_normalized = (engine or "").strip().lower().replace("_", "-")
     model_normalized = (model or "").strip().lower().replace("_", "-")
+    if model_normalized == "large-v3":
+        return ASR_PRESETS["large-v3"]
     if engine_normalized == "sensevoice" or model_normalized in {"sensevoice", "sensevoicesmall"}:
         return ASR_PRESETS["sensevoice-optimized"]
     if engine_normalized == "whisperx":

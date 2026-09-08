@@ -147,7 +147,7 @@ export function App() {
         </nav>
         <div className="sidebar-note">
           <AudioLines size={20} />
-          <strong>一次识别，专注表达。</strong>
+          <strong>单轨识别，专注表达。</strong>
           <p>单音轨 · 自动审校 · 长视频续作</p>
         </div>
         <div className="nav-footer">

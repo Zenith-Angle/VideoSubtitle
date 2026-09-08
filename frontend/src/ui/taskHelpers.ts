@@ -15,11 +15,13 @@ export interface DraftTask {
 }
 
 export const asrPresets = [
+  { value: "large-v3", label: "Whisper · Large V3", engine: "faster-whisper", model: "large-v3" },
   { value: "large-v3-turbo", label: "Whisper · Large V3 Turbo", engine: "faster-whisper", model: "large-v3-turbo" },
   { value: "sensevoice-optimized", label: "SenseVoice · 优化版", engine: "sensevoice", model: "sensevoice" },
   { value: "whisperx-silero-optimized", label: "WhisperX · Silero 优化版", engine: "whisperx", model: "large-v3-turbo" },
 ];
 const visibleModelKeys = new Set([
+  "large-v3",
   "large-v3-turbo",
   "sensevoice-optimized",
   "whisperx-silero-optimized",
@@ -82,6 +84,7 @@ export function modelFallback(models: ModelStatus[]) {
   }
 
   return [
+    { key: "large-v3", label: "Whisper Large V3", available: false, detail: "等待后端返回状态" },
     { key: "large-v3-turbo", label: "large-v3-turbo", available: false, detail: "等待后端返回状态" },
     { key: "sensevoice-optimized", label: "SenseVoice 优化版", available: false, detail: "等待后端返回状态" },
     { key: "whisperx-silero-optimized", label: "WhisperX Silero 优化版", available: false, detail: "等待后端返回状态" },
@@ -91,8 +94,8 @@ export function modelFallback(models: ModelStatus[]) {
 }
 
 export function resolveAsrPreset(config: AppConfig) {
-  const preset = config.asr.preset || config.asr.asr_preset || config.asr.model || "sensevoice-optimized";
-  return asrPresets.find((item) => item.value === preset) ?? asrPresets[1];
+  const preset = config.asr.preset || config.asr.asr_preset || config.asr.model || "large-v3";
+  return asrPresets.find((item) => item.value === preset) ?? asrPresets[0];
 }
 
 export function normalizeWorkflowMode(value?: string): WorkflowMode {

@@ -39,10 +39,10 @@ export const defaultConfig: AppConfig = {
     output_dir: "",
   },
   asr: {
-    preset: "large-v3-turbo",
-    asr_preset: "large-v3-turbo",
+    preset: "large-v3",
+    asr_preset: "large-v3",
     engine: "faster-whisper",
-    model: "large-v3-turbo",
+    model: "large-v3",
     language: "auto",
     device: "auto",
     compute_type: "auto",

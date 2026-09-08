@@ -148,6 +148,10 @@ class ASRService:
                 close()
 
     def release_all(self) -> None:
+        # A cache-only task owns no model and must not wait behind another
+        # task recognizing hours of audio merely to finish its empty cleanup.
+        if not self._providers:
+            return
         with self._semaphore:
             providers = list(self._providers.values())
             self._providers.clear()

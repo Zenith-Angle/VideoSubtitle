@@ -124,3 +124,13 @@ def test_word_timing_splits_at_sentence_and_keeps_short_reply_visible(config_man
     cues = service.transcribe(Path('unused.wav'))
     assert [c.text for c in cues] == ['I hope so too.', 'We should go now.', 'Yes.']
     assert [(c.start, c.end) for c in cues] == [(0, 3.8), (4, 7.8), (10, 10.5)]
+
+
+def test_cache_only_task_cleanup_does_not_wait_for_another_asr(config_manager, monkeypatch):
+    from video_subtitle.services.asr_service import ASRService
+    class BusyASR:
+        def __enter__(self): raise AssertionError('must not acquire another task ASR lock')
+        def __exit__(self, *args): pass
+    service = ASRService(config_manager)
+    monkeypatch.setattr(service, '_semaphore', BusyASR())
+    service.release_all()

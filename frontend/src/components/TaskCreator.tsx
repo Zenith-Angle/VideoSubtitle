@@ -228,7 +228,7 @@ export function TaskCreator({
             <h2>本次处理</h2>
           </div>
           <span className="subtle-badge">
-            {draft.mode === "subtitle" ? "已有字幕 · 跳过识别" : "只识别一次"}
+            {draft.mode === "subtitle" ? "已有字幕 · 跳过识别" : "单条识别主线"}
           </span>
         </div>
         <div className="form-grid three">

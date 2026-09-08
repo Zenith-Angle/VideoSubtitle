@@ -13,18 +13,18 @@ def test_model_asset_missing_is_reported(tmp_path) -> None:
     assert status.missing_files
 
 
-@pytest.mark.parametrize("removed_name", ["large-v3", "medium", "small", "base", "tiny"])
+@pytest.mark.parametrize("removed_name", ["medium", "small", "base", "tiny"])
 def test_removed_faster_whisper_weights_are_not_model_specs(tmp_path, removed_name: str) -> None:
     with pytest.raises(Exception):
         check_model_asset(tmp_path, removed_name)
 
 
-def test_model_listing_contains_only_three_asr_presets_and_translation_models(tmp_path) -> None:
+def test_model_listing_contains_registered_asr_presets_and_translation_models(tmp_path) -> None:
     statuses = check_all_model_assets(tmp_path)
     names = [status.name for status in statuses]
 
-    assert names[:3] == list(ASR_PRESET_ORDER)
-    assert not {"large-v3", "medium", "small", "base", "tiny"} & set(names)
+    assert names[:len(ASR_PRESET_ORDER)] == list(ASR_PRESET_ORDER)
+    assert not {"medium", "small", "base", "tiny"} & set(names)
     assert "nllb-200-distilled-600m-ct2" in names
     assert "opus-mt-ja-zh-ct2" in names
 
@@ -105,3 +105,13 @@ def test_sensevoice_word_timestamps_keep_english_word_boundaries():
     assert (segments[0].start, segments[0].end) == (0, .9)
     japanese = _split_words_by_time(["こ", "れ", "は", "猫", "。"], [[i*100,(i+1)*100] for i in range(5)])
     assert japanese[0].text == "これは猫。"
+
+
+def test_full_whisper_model_is_available_only_with_complete_local_assets(tmp_path):
+    from video_subtitle.infra.model_assets import check_asr_preset_asset, resolve_asr_preset
+    root = tmp_path / 'large-v3'; root.mkdir()
+    assert not check_asr_preset_asset(tmp_path, 'large-v3').available
+    for name in ['model.bin', 'config.json', 'tokenizer.json']:
+        (root / name).write_bytes(b'model')
+    assert check_asr_preset_asset(tmp_path, 'large-v3').available
+    assert resolve_asr_preset(engine='faster-whisper', model='large-v3').model_name == 'large-v3'

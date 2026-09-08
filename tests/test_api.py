@@ -22,14 +22,14 @@ def test_health_config_and_models(app) -> None:
     assert health["legacy_status"] == "ok"
     assert health["version"] == "0.2.2"
     cfg = client.get("/api/config").json()
-    assert cfg["asr"]["preset"] == "large-v3-turbo"
+    assert cfg["asr"]["preset"] == "large-v3"
     assert cfg["asr"]["engine"] == "faster-whisper"
     assert cfg["workflow"]["mode"] == "single_track"
     models = client.get("/api/models").json()
     assert any(item["key"] == "large-v3-turbo" for item in models)
     assert any(item["key"] == "sensevoice-optimized" for item in models)
     assert any(item["key"] == "whisperx-silero-optimized" for item in models)
-    assert not any(item["key"] in {"large-v3", "medium", "small", "base", "tiny"} for item in models)
+    assert not any(item["key"] in {"medium", "small", "base", "tiny"} for item in models)
 
 
 def test_local_path_browser_lists_backend_files(app, tmp_path) -> None:

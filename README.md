@@ -313,7 +313,7 @@ The public package is written only under `artifacts/`; local `config.json`, cach
 
 ### 0.2.2
 
-- 默认使用本地 Whisper Turbo，按有限音频窗口识别，保留词级时间轴。
+- 默认使用本地 Whisper Large V3（Turbo 作为可选模型保留），按有限音频窗口识别，保留词级时间轴。
 - 翻译后自动检查问答、人称、否定及遗漏，必要时内部复听；直接输出中文字幕。
 - 保存完整识别和已审校分组，重新创建相同文件任务可复用进度；记录实际 token 用量。
 
