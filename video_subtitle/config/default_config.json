@@ -1,4 +1,5 @@
 {
+  "config_version": 2,
   "theme": "system",
   "workflow": {
     "mode": "basic"
@@ -11,21 +12,36 @@
     ],
     "profiles": {
       "deepseek_flash": {
+        "display_name": "DeepSeek Flash",
         "provider": "openai-completions",
         "api": "openai-completions",
         "model_id": "deepseek-v4-flash",
+        "model_name": "DeepSeek V4 Flash",
         "api_key": "",
+        "api_key_env": "",
         "base_url": "https://api.deepseek.com",
+        "auth_mode": "bearer",
+        "allow_insecure_http": false,
+        "request_retries": 2,
+        "max_cues_per_request": 80,
+        "max_request_chars": 48000,
+        "max_output_tokens": 8192,
         "region": "",
         "thinking": "disabled",
         "reasoning_effort": "",
         "timeout": 180
       },
       "local_ct2_nllb": {
+        "display_name": "NLLB 200 CT2",
         "provider": "local_ct2",
         "model_id": "nllb-200-distilled-600m-ct2",
+        "model_name": "NLLB 200 CT2",
         "api_key": "",
+        "api_key_env": "",
         "base_url": "",
+        "auth_mode": "none",
+        "allow_insecure_http": false,
+        "request_retries": 0,
         "region": "",
         "timeout": 60
       }
@@ -52,12 +68,7 @@
     "thinking": "enabled",
     "reasoning_effort": "max",
     "correction_prompt": "",
-    "translation_prompt": "",
-    "tracks": [
-      {"id": "primary", "preset": "$primary", "language": "requested"},
-      {"id": "sensevoice-auto", "preset": "sensevoice-optimized", "language": "auto"},
-      {"id": "large-v3-turbo", "preset": "large-v3-turbo", "language": "requested"}
-    ]
+    "translation_prompt": ""
   },
   "translation": {
     "enabled": true,

@@ -51,7 +51,7 @@ class ASRService:
         progress_callback=None,
         asr_config_override: dict | None = None,
     ) -> AsrTranscript:
-        """Run one preset while retaining provider metadata for consensus callers."""
+        """Run the selected preset once while retaining provider metadata."""
 
         asr_config = {**self.config.get().get("asr", {}), **(asr_config_override or {})}
         preset = resolve_asr_preset(
@@ -105,7 +105,7 @@ class ASRService:
         return transcript
 
     def release_provider(self, asr_config_override: dict | None = None) -> None:
-        """Drop one loaded provider so sequential consensus passes do not retain GPU state."""
+        """Release loaded model state for the selected provider."""
 
         asr_config = {**self.config.get().get("asr", {}), **(asr_config_override or {})}
         preset = resolve_asr_preset(

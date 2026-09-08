@@ -1,0 +1,19 @@
+{
+  "workflow": {
+    "mode": "basic"
+  },
+  "llm": {
+    "profiles": {
+      "legacy_remote": {
+        "provider": "openai_compatible",
+        "model_id": "legacy-model",
+        "base_url": "https://gateway.example.test/vendor/v1/",
+        "api_key": "legacy-placeholder-secret",
+        "timeout": 45
+      }
+    },
+    "fallback_chain": [
+      "legacy_remote"
+    ]
+  }
+}

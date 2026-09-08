@@ -8,7 +8,6 @@ const actions = {
   setConfig: vi.fn(),
   saveConfig: vi.fn(),
   createTask: vi.fn(),
-  createUploadedTasks: vi.fn(),
   downloadArtifact: vi.fn(),
   pauseTask: vi.fn(),
   resumeTask: vi.fn(),

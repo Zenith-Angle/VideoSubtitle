@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 import httpx
 
@@ -19,6 +19,7 @@ from .errors import ProviderError, ProviderUnavailableError, TranslationInterrup
 from .model_assets import require_model_asset
 from .models import TranslationOptions, TranslationRequest, TranslationResponse
 from .ollama_runtime import OllamaRuntimeOptions, ensure_ollama_model, ensure_ollama_server
+from .remote_transport import RemoteTransport, RemoteTransportConfig, RemoteTransportError
 
 
 InterruptChecker = Callable[[], None]
@@ -271,18 +272,39 @@ class OpenAICompatibleConfig:
     system_prompt: str = SUBTITLE_SYSTEM_PROMPT
     thinking: str = ""
     reasoning_effort: str = ""
+    auth_mode: Literal["bearer", "none"] = "bearer"
+    allow_insecure_http: bool = False
+    timeout: float = 180.0
+    request_retries: int = 2
 
 
 class OpenAICompatibleClient(TranslationClient):
     name = "openai_compatible"
 
-    def __init__(self, config: OpenAICompatibleConfig) -> None:
+    def __init__(self, config: OpenAICompatibleConfig, *, remote_transport: RemoteTransport | None = None) -> None:
         self.config = config
+        self._remote_transport = remote_transport
+
+    def _transport(self) -> RemoteTransport:
+        if self._remote_transport is not None:
+            return self._remote_transport
+        self._remote_transport = RemoteTransport(
+            RemoteTransportConfig(
+                base_url=self.config.base_url,
+                api_key=self.config.api_key,
+                model=self.config.model,
+                auth_mode=self.config.auth_mode,
+                allow_insecure_http=self.config.allow_insecure_http,
+                timeout=self.config.timeout,
+                request_retries=self.config.request_retries,
+            )
+        )
+        return self._remote_transport
 
     def translate_batch(self, request: TranslationRequest, *, check_interrupt: InterruptChecker | None = None) -> TranslationResponse:
         _ensure_non_empty(request.texts)
         _check_interrupt(check_interrupt)
-        if not self.config.api_key:
+        if self.config.auth_mode == "bearer" and not self.config.api_key:
             raise ProviderUnavailableError("openai_compatible 缺少 api_key")
 
         max_output_tokens = max(512, len(request.texts) * 96 + 300)
@@ -306,16 +328,12 @@ class OpenAICompatibleClient(TranslationClient):
             # 仅在用户显式配置时发送 reasoning_effort，避免影响默认 Flash 请求。
             payload["reasoning_effort"] = self.config.reasoning_effort
         try:
-            response = httpx.post(
-                f"{self.config.base_url.rstrip('/')}/chat/completions",
-                headers={"Authorization": f"Bearer {self.config.api_key}"},
-                json=payload,
+            data = self._transport().post_chat_completion(
+                payload,
                 timeout=request.options.timeout_seconds,
             )
-            response.raise_for_status()
-        except httpx.HTTPError as exc:
+        except RemoteTransportError as exc:
             raise ProviderUnavailableError(f"openai_compatible 请求失败：{exc}") from exc
-        data = response.json()
         choices = data.get("choices") if isinstance(data, dict) else None
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
             raise TranslationIntegrityError(f"{self.name} 返回缺少 choices")

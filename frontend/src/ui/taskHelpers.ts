@@ -118,18 +118,18 @@ export function resolveTaskSettings(config: AppConfig, draft: DraftTask): Resolv
   const configuredPreset = resolveAsrPreset(config);
   const asrPreset = asrPresets.find((item) => item.value === (draft.asrPreset?.trim() || configuredPreset.value)) ?? configuredPreset;
   return {
-    workflowMode: draft.mode === "subtitle" ? "basic" : resolveWorkflowMode(config, draft),
+    workflowMode: resolveWorkflowMode(config, draft),
     asrPreset,
     sourceLanguage: draft.sourceLanguage?.trim() || config.translation.source_language || config.asr.language || "auto",
   };
 }
 
-export function buildTaskPayload(config: AppConfig, draft: DraftTask, desktop: boolean): SubtitleTaskRequest {
+export function buildTaskPayload(config: AppConfig, draft: DraftTask): SubtitleTaskRequest {
   const settings = resolveTaskSettings(config, draft);
   const contentProfile: ContentProfile = draft.contentProfile === "jav" ? "jav" : "general";
   return {
-    input_path: desktop ? draft.inputPath.trim() : undefined,
-    output_dir: desktop ? draft.outputDir.trim() || undefined : undefined,
+    input_path: draft.inputPath.trim(),
+    output_dir: draft.outputDir.trim() || undefined,
     kind: draft.mode,
     workflow_mode: settings.workflowMode,
     content_profile: contentProfile,
@@ -189,7 +189,7 @@ export function stageLabel(stage?: string) {
     pending: "准备中",
     extracting_audio: "提取音频",
     transcribing: "字幕识别",
-    asr_reconciling: "整片 AI 校正",
+    asr_reconciling: "原文 AI 纠正",
     post_processing: "整理字幕",
     writing_original: "写入原文",
     translating: "字幕翻译",
@@ -215,7 +215,7 @@ export function taskStageDetail(task: TaskRecord, stageProgress: number, overall
     return `${stageProgress}% · 等待时间轴`;
   }
   if (task.stage === "asr_reconciling") {
-    return `${stageProgress}% · 整片 AI 校正`;
+    return `${stageProgress}% · 原文 AI 纠正`;
   }
   if (task.stage === "batch" && task.message) {
     return task.message;
@@ -231,7 +231,7 @@ export function taskProgressCaption(task: TaskRecord, overallProgress: number) {
     return `翻译 ${task.translated_count ?? 0} / ${task.total_segments} 条`;
   }
   if (task.stage === "asr_reconciling") {
-    return `整片 AI 校正 ${task.stage_progress ?? overallProgress}%`;
+    return `原文 AI 纠正 ${task.stage_progress ?? overallProgress}%`;
   }
   return `总进度 ${overallProgress}%`;
 }

@@ -5,6 +5,8 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
+
 from video_subtitle.domain.enums import InputType, TaskStage, TaskStatus
 from video_subtitle.domain.models import TaskResult
 from video_subtitle.services.task_service import ManagedTask, TaskRegistry, TaskService
@@ -214,6 +216,26 @@ def test_task_pause_keeps_worker_alive_until_resume(monkeypatch, config_manager,
 def test_task_snapshot_contains_effective_options_and_frontend_fields(config_manager, tmp_path) -> None:
     source = tmp_path / "movie_JP.srt"
     source.write_text("", encoding="utf-8")
+    config_manager.update(
+        {
+            "llm": {
+                "profiles": {
+                    "demo": {
+                        "provider": "openai-completions",
+                        "base_url": "https://example.invalid/v1",
+                        "model_id": "demo-model",
+                        "api_key": "test-key",
+                    },
+                    "backup": {
+                        "provider": "openai-completions",
+                        "base_url": "https://backup.invalid/v1",
+                        "model_id": "backup-model",
+                        "api_key": "test-key",
+                    },
+                }
+            }
+        }
+    )
     registry = TaskRegistry(config_manager)
     task = registry.create(
         source,
@@ -232,8 +254,8 @@ def test_task_snapshot_contains_effective_options_and_frontend_fields(config_man
     snapshot = task.snapshot()
     assert snapshot["task_id"] == task.task_id
     assert snapshot["target_language"] == "en"
-    assert snapshot["translation_profile"] == "deepseek_flash"
-    assert snapshot["fallback_chain"] == []
+    assert snapshot["translation_profile"] == "demo"
+    assert snapshot["fallback_chain"] == ["backup"]
     assert snapshot["workflow_mode"] == "basic"
     assert snapshot["content_profile"] == "jav"
     assert task.config_snapshot["content_profile"] == "jav"
@@ -254,6 +276,26 @@ def test_advanced_workflow_forces_two_pass_json_policy(monkeypatch, config_manag
     monkeypatch.setattr("video_subtitle.services.task_service.TaskService.run_subtitle", fake_run_subtitle)
     source = tmp_path / "movie_JP.srt"
     source.write_text("", encoding="utf-8")
+    config_manager.update(
+        {
+            "llm": {
+                "profiles": {
+                    "custom": {
+                        "provider": "openai-completions",
+                        "base_url": "https://example.invalid/v1",
+                        "model_id": "custom-model",
+                        "api_key": "test-key",
+                    },
+                    "local": {
+                        "provider": "openai-completions",
+                        "base_url": "https://fallback.invalid/v1",
+                        "model_id": "fallback-model",
+                        "api_key": "test-key",
+                    },
+                }
+            }
+        }
+    )
 
     task = TaskRegistry(config_manager).create(
         source,
@@ -273,13 +315,36 @@ def test_advanced_workflow_forces_two_pass_json_policy(monkeypatch, config_manag
     assert cfg["translation"]["subtitle_planning"]["postprocess_enabled"] is False
     assert cfg["json_pipeline"]["correction_enabled"] is True
     assert cfg["json_pipeline"]["max_tokens"] == 262144
-    assert len(cfg["json_pipeline"]["tracks"]) == 3
-    assert cfg["llm"]["fallback_chain"] == ["deepseek_flash"]
-    assert cfg["llm"]["profiles"]["deepseek_flash"]["thinking"] == "enabled"
-    assert cfg["llm"]["profiles"]["deepseek_flash"]["reasoning_effort"] == "max"
+    assert "tracks" not in cfg["json_pipeline"]
+    assert cfg["llm"]["fallback_chain"] == ["custom", "local"]
+    assert cfg["json_pipeline"]["profile_id"] == "custom"
     assert cfg["content_profile"] == "jav"
     assert task.content_profile == "jav"
-    assert task.translation_profile == "deepseek_flash"
+    assert task.translation_profile == "custom"
+    assert task.fallback_chain == ["local"]
+
+
+@pytest.mark.parametrize(
+    "primary,fallback,error",
+    [
+        ("local_ct2_nllb", [], "不支持"),
+        ("deepseek_flash", ["deepseek_flash"], "重复"),
+        ("deepseek_flash", ["missing"], "不存在"),
+    ],
+)
+def test_task_override_rejects_invalid_completion_chain(
+    config_manager, tmp_path, primary, fallback, error
+) -> None:
+    source = tmp_path / "movie.srt"
+    source.write_text("", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=error):
+        TaskRegistry(config_manager).create(
+            source,
+            InputType.SUBTITLE,
+            translation_profile=primary,
+            fallback_chain=fallback,
+        )
 
 
 def test_advanced_workflow_preserves_configured_user_prompts(config_manager) -> None:
@@ -546,157 +611,3 @@ def test_run_audio_reuses_basic_whole_json_pipeline(monkeypatch, config_manager,
     assert len(calls) == 1
     assert "你好" in result.chinese_srt.read_text(encoding="utf-8")
     assert not wav.exists()
-
-
-def test_advanced_media_uses_only_two_whole_json_completions(monkeypatch, config_manager, tmp_path) -> None:
-    from video_subtitle.config.workflows import workflow_config_patch
-    from video_subtitle.domain.models import SubtitleSegment
-    from video_subtitle.services.advanced_pipeline_service import (
-        AdvancedInputTrack,
-        AdvancedPipelineConfig,
-        AdvancedStageResult,
-        document_from_segments,
-        document_json,
-    )
-
-    source = tmp_path / "movie.mp4"
-    source.write_bytes(b"video")
-    wav = tmp_path / "prepared.wav"
-    wav.write_bytes(b"wav")
-    observed: list[object] = []
-
-    monkeypatch.setattr(
-        "video_subtitle.services.audio_service.AudioService.extract_audio",
-        lambda self, video_path, progress_callback=None, should_stop=None: wav,
-    )
-
-    document = document_from_segments([SubtitleSegment(1, 0.0, 1.0, "こんにちは", language="ja")])
-    tracks = [
-        AdvancedInputTrack(f"track-{i}", f"preset-{i}", "local", f"model-{i}", "ja", document)
-        for i in range(1, 4)
-    ]
-
-    def fake_asr(self, audio_path, media_path, callbacks):
-        observed.append(("asr", audio_path, media_path))
-        self._selected_asr_identity = "advanced-json:one,two,three"
-        return tracks, "ja", [
-            {"track_id": track.track_id, "srt": f"{track.track_id}.srt", "json": f"{track.track_id}.json"}
-            for track in tracks
-        ]
-
-    monkeypatch.setattr(
-        "video_subtitle.services.task_service.TaskService._run_advanced_asr",
-        fake_asr,
-    )
-
-    class FakePipeline:
-        config = AdvancedPipelineConfig()
-
-        def ensure_available(self):
-            observed.append("available")
-
-        def correct(self, received_tracks, **kwargs):
-            observed.append(("correct", received_tracks, kwargs))
-            corrected_document = {
-                "schema_version": "advanced-subtitle-v1",
-                "cues": [{"id": 1, "start_ms": 0, "end_ms": 1200, "text": "校正原文"}],
-            }
-            return AdvancedStageResult(
-                corrected_document,
-                (SubtitleSegment(1, 0, 1.2, "校正原文", "ja"),),
-                document_json(corrected_document),
-                "deepseek",
-                "deepseek-v4-flash",
-                "stop",
-            )
-
-        def translate(self, corrected_document, **kwargs):
-            observed.append(("translate", corrected_document, kwargs))
-            translated_document = {
-                "schema_version": "advanced-subtitle-v1",
-                "cues": [{"id": 1, "start_ms": 0, "end_ms": 1200, "text": "完整译文"}],
-            }
-            return AdvancedStageResult(
-                translated_document,
-                (SubtitleSegment(1, 0, 1.2, "完整译文", "zh"),),
-                document_json(translated_document),
-                "deepseek",
-                "deepseek-v4-flash",
-                "stop",
-            )
-
-    service = TaskService(config_manager, workflow_config_patch("advanced"))
-    pipeline = FakePipeline()
-    service.json_pipeline = pipeline
-    service.advanced_pipeline = pipeline
-    result = service.run_video(source, None, DummyCallbacks())
-
-    assert [entry[0] for entry in observed if isinstance(entry, tuple)] == ["asr", "correct", "translate"]
-    assert result.original_srt.name == "movie_jp.srt"
-    assert "字幕临时文件" in result.original_srt.parts
-    assert result.chinese_srt == tmp_path / "movie.srt"
-    assert not (tmp_path / "movie_corrected.json").exists()
-    assert not (tmp_path / "movie_translated_zh.json").exists()
-    assert "校正原文" in result.original_srt.read_text(encoding="utf-8")
-    assert "完整译文" in result.chinese_srt.read_text(encoding="utf-8")
-    assert result.processing_summary["advanced_pipeline"]["completion_requests"] == 2
-    assert result.selected_asr_model == "advanced-json:one,two,three"
-    assert result.selected_translation_model == "deepseek-v4-flash"
-
-
-def test_advanced_asr_requests_use_requested_and_auto_language(config_manager) -> None:
-    from video_subtitle.config.workflows import workflow_config_patch
-
-    patch = workflow_config_patch("advanced")
-    patch["asr"] = {"preset": "sensevoice-optimized", "language": "ja"}
-    service = TaskService(config_manager, patch)
-
-    requests = service._advanced_asr_requests()
-
-    assert [(track_id, item["preset"], item["language"]) for track_id, item in requests] == [
-        ("primary", "sensevoice-optimized", "ja"),
-        ("sensevoice-auto", "sensevoice-optimized", "auto"),
-        ("large-v3-turbo", "large-v3-turbo", "ja"),
-    ]
-
-
-def test_advanced_asr_writes_each_srt_then_parses_it_once_to_json(
-    monkeypatch, config_manager, tmp_path
-) -> None:
-    from video_subtitle.config.workflows import workflow_config_patch
-    from video_subtitle.infra.models import AsrSegment, AsrTranscript
-
-    media = tmp_path / "movie.mp4"
-    media.write_bytes(b"video")
-    audio = tmp_path / "audio.wav"
-    audio.write_bytes(b"wav")
-    service = TaskService(config_manager, workflow_config_patch("advanced"))
-    calls = {"transcribe": 0, "parse": 0}
-
-    def fake_transcribe(self, audio_path, progress_callback=None, asr_config_override=None):
-        calls["transcribe"] += 1
-        return AsrTranscript(
-            language="ja",
-            duration=1.0,
-            segments=[AsrSegment(0.0, 1.0, f"候选 {calls['transcribe']}")],
-            provider="fake",
-            model_name="fake-model",
-        )
-
-    original_parse = service.subtitle.parse_srt
-
-    def counted_parse(path, source_lang=None):
-        calls["parse"] += 1
-        return original_parse(path, source_lang)
-
-    monkeypatch.setattr(service.asr, "transcribe_transcript", fake_transcribe.__get__(service.asr))
-    monkeypatch.setattr(service.asr, "release_provider", lambda override=None: None)
-    monkeypatch.setattr(service.subtitle, "parse_srt", counted_parse)
-
-    tracks, language, artifacts = service._run_advanced_asr(audio, media, DummyCallbacks())
-
-    assert calls == {"transcribe": 3, "parse": 3}
-    assert language == "ja"
-    assert len(tracks) == 3
-    assert len(artifacts) == 3
-    assert all(Path(item["srt"]).exists() and Path(item["json"]).exists() for item in artifacts)

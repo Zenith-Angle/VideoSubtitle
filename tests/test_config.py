@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+from pathlib import Path
+
+import pytest
 
 from video_subtitle.config.manager import ConfigManager
 from video_subtitle.config.paths import AppPaths
@@ -61,7 +64,28 @@ def test_update_and_profile_management(config_manager: ConfigManager) -> None:
     assert config_manager.delete_profile("demo") is True
 
 
-def test_deepseek_profile_cannot_be_changed_to_local_provider(config_manager: ConfigManager) -> None:
+def test_deleting_only_custom_primary_falls_back_to_builtin(config_manager: ConfigManager) -> None:
+    config_manager.upsert_profile(
+        "custom",
+        {
+            "provider": "openai-completions",
+            "model_id": "custom-model",
+            "base_url": "https://gateway.example.test/v1",
+            "auth_mode": "none",
+        },
+    )
+    config_manager.set_fallback_chain(["custom"])
+
+    assert config_manager.get()["translation"]["primary_profile"] == "custom"
+    assert config_manager.delete_profile("custom") is True
+
+    cfg = config_manager.get()
+    assert cfg["llm"]["fallback_chain"] == ["deepseek_flash"]
+    assert cfg["translation"]["primary_profile"] == "deepseek_flash"
+    assert cfg["translation"]["fallback_chain"] == []
+
+
+def test_deepseek_profile_keeps_protocol_but_allows_custom_model(config_manager: ConfigManager) -> None:
     config_manager.upsert_profile(
         "deepseek_flash",
         {
@@ -76,7 +100,7 @@ def test_deepseek_profile_cannot_be_changed_to_local_provider(config_manager: Co
     profile = config_manager.llm_profiles()["deepseek_flash"]
     assert profile["provider"] == "openai-completions"
     assert profile["api"] == "openai-completions"
-    assert profile["model_id"] == "deepseek-v4-flash"
+    assert profile["model_id"] == "nllb-200-distilled-600m-ct2"
     assert profile["base_url"] == "https://api.deepseek.com"
     assert profile["api_key"] == "test-key"
     assert "model" not in profile
@@ -131,10 +155,134 @@ def test_update_without_workflow_keeps_current_mode(config_manager) -> None:
 
 
 def test_update_rejects_invalid_workflow_mode(config_manager) -> None:
-    import pytest
-
     with pytest.raises(ValueError, match="basic 或 advanced"):
         config_manager.update({"workflow": {"mode": "experimental"}})
+
+
+def test_invalid_remote_profile_does_not_mutate_config(config_manager: ConfigManager) -> None:
+    before = config_manager.get()
+
+    with pytest.raises(ValueError, match="HTTPS"):
+        config_manager.upsert_profile(
+            "remote",
+            {
+                "provider": "openai-completions",
+                "model_id": "model",
+                "base_url": "http://api.example.test/v1",
+                "auth_mode": "none",
+            },
+        )
+
+    assert config_manager.get() == before
+
+
+def test_translation_service_upsert_is_atomic_and_promotes_without_losing_chain(config_manager, monkeypatch) -> None:
+    config_manager.upsert_translation_service(
+        "first",
+        {
+            "provider": "openai-completions",
+            "model_id": "first-model",
+            "model_name": "First model",
+            "base_url": "https://first.example.test/v1",
+            "auth_mode": "none",
+        },
+        make_primary=True,
+    )
+    assert config_manager.fallback_chain() == ["first", "deepseek_flash"]
+    before = config_manager.get()
+
+    monkeypatch.setattr(config_manager, "_write_unlocked", lambda candidate: (_ for _ in ()).throw(OSError("disk failed")))
+    with pytest.raises(OSError, match="disk failed"):
+        config_manager.upsert_translation_service(
+            "second",
+            {
+                "provider": "openai-completions",
+                "model_id": "second-model",
+                "base_url": "https://second.example.test/v1",
+                "auth_mode": "none",
+            },
+            make_primary=True,
+        )
+    assert config_manager.get() == before
+
+
+@pytest.mark.parametrize("config_version", [1, 2])
+def test_invalid_remote_profile_on_disk_fails_closed(tmp_path, config_version) -> None:
+    config_file = tmp_path / "config.json"
+    config_file.write_text(
+        json.dumps(
+            {
+                "config_version": config_version,
+                "llm": {
+                    "profiles": {
+                        "deepseek_flash": {
+                            "provider": "openai-completions",
+                            "model_id": "model",
+                            "base_url": "https://user:secret@example.test/v1",
+                        }
+                    },
+                    "fallback_chain": ["deepseek_flash"],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="远端地址无效"):
+        ConfigManager(AppPaths(app_root=tmp_path, config_file=config_file))
+
+
+def test_failed_config_write_keeps_memory_and_disk_unchanged(config_manager: ConfigManager, monkeypatch) -> None:
+    config_manager.save()
+    before = config_manager.get()
+    persisted_before = config_manager.paths.config_file.read_bytes()
+
+    def fail_write(_candidate):
+        raise OSError("simulated replace failure")
+
+    monkeypatch.setattr(config_manager, "_write_unlocked", fail_write)
+
+    with pytest.raises(OSError, match="simulated"):
+        config_manager.update({"translation": {"target_language": "en"}})
+
+    assert config_manager.get() == before
+    assert config_manager.paths.config_file.read_bytes() == persisted_before
+
+
+def test_config_rejects_invalid_retry_before_normalization(config_manager: ConfigManager) -> None:
+    before = config_manager.get()
+
+    with pytest.raises(ValueError, match="超时或重试配置无效"):
+        config_manager.update(
+            {"llm": {"profiles": {"deepseek_flash": {"request_retries": "invalid"}}}}
+        )
+
+    assert config_manager.get() == before
+
+
+def test_v1_remote_profile_golden_migrates_with_backup(tmp_path) -> None:
+    fixture = Path(__file__).parent / "fixtures" / "config" / "legacy_remote_profile_v1.json"
+    config_file = tmp_path / "config.json"
+    original = fixture.read_text(encoding="utf-8")
+    config_file.write_text(original, encoding="utf-8")
+
+    cfg = ConfigManager(AppPaths(app_root=tmp_path, config_file=config_file)).get()
+
+    profile = cfg["llm"]["profiles"]["legacy_remote"]
+    assert cfg["config_version"] == 2
+    assert profile["provider"] == "openai-completions"
+    assert profile["base_url"] == "https://gateway.example.test/vendor/v1"
+    assert profile["api_key"] == "legacy-placeholder-secret"
+    assert profile["auth_mode"] == "bearer"
+    assert profile["request_retries"] == 2
+    assert profile["max_cues_per_request"] == 80
+    assert profile["max_request_chars"] == 48_000
+    assert profile["max_output_tokens"] == 8_192
+    persisted = json.loads(config_file.read_text(encoding="utf-8"))
+    assert persisted["llm"]["profiles"]["legacy_remote"]["provider"] == "openai-completions"
+    assert persisted["llm"]["profiles"]["legacy_remote"]["request_retries"] == 2
+    assert persisted["llm"]["profiles"]["legacy_remote"]["max_cues_per_request"] == 80
+    assert config_file.with_suffix(".pre-v2.bak").read_text(encoding="utf-8") == original
 
 
 def test_renamed_deepseek_profile_is_copied_without_losing_credentials(tmp_path) -> None:
@@ -178,6 +326,26 @@ def test_existing_config_without_deepseek_profile_gets_blank_default(tmp_path) -
 
     assert cfg["llm"]["profiles"]["deepseek_flash"]["api_key"] == ""
     assert cfg["llm"]["profiles"]["local"]["model_id"] == "local"
+
+
+def test_remote_profile_rejects_invalid_long_document_limits(config_manager: ConfigManager) -> None:
+    before = config_manager.get()
+
+    with pytest.raises(ValueError, match="长文请求配置超出范围"):
+        config_manager.upsert_profile(
+            "remote",
+            {
+                "provider": "openai-completions",
+                "model_id": "model",
+                "base_url": "https://api.example.test/v1",
+                "auth_mode": "none",
+                "max_cues_per_request": 0,
+                "max_request_chars": 1_000,
+                "max_output_tokens": 100,
+            },
+        )
+
+    assert config_manager.get() == before
 
 
 def test_legacy_automatic_translation_tuning_is_migrated(tmp_path) -> None:

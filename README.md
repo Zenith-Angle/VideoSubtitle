@@ -17,11 +17,11 @@ VideoSubtitle 是一个本地优先的字幕生成与翻译桌面工作台。它
 - **多输入格式**：支持视频、音频、SRT 字幕和批量目录任务。
 - **常见音频直输**：支持 `mp3`、`wav`、`m4a`、`m4s`、`aac`、`flac`、`ogg`、`opus`、`wma`、`aiff`、`aif`。
 - **统一 ASR 链路**：音视频通过 `ffmpeg` 转为 16k mono wav，再进入 ASR。
-- **全文 JSON 流水线**：基础模式在本地规范化字幕 JSON 后执行一次全文翻译；进阶模式使用三份完整 ASR 文档执行全文校正与翻译。
+- **单轨识别与上下文翻译**：音视频仅运行所选 ASR 一次；基础模式直接翻译，进阶模式先纠正同一份原文再翻译。两阶段均按服务限制分段并保留时间轴。
 - **可选翻译**：可关闭“是否翻译”，只生成整理后的原文字幕。
 - **多翻译 Profile**：支持主翻译与 fallback 链，LLM Profile 单独保存生效。
 - **本地配置安全边界**：本机 `release/config.json` 可保留 API Key；公开发布包不会复制该文件。
-- **会话隔离与密钥脱敏**：REST/WS 使用进程级会话，配置读取只返回密钥掩码。
+- **会话隔离与密钥脱敏**：REST/WS 使用进程级会话，配置读取只返回凭据是否已配置及其来源。
 
 ## Tech Stack
 
@@ -102,22 +102,32 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_release.ps1 
 
 构建会刷新本机 `release/` 目录。`release/config.json` 属于本机运行配置，可能包含 API Key，默认不进入 Git。
 
-`-SkipInstall` 是本机快速构建：它复用已有 `release/embedded-python`，不会自动补齐缺失的 Python DLL、标准库或 provider 依赖。公共包会写入 `RUNTIME-NOTICE.txt` 标明 `embedded` 或 `thin-local`；只有前者才包含完整 Python 标准运行时。模型资产和可选 ASR provider 仍需单独准备。Tauri 生成的 MSI/NSIS 仅证明桌面壳完成构建，不等同于已经验证离线自包含安装。
+`-SkipInstall` 是本机快速构建：它先检查并复用已有 `release/embedded-python`，即使同时传入 `-Force` 也不会清空其依赖；不会自动补齐缺失的 Python DLL、标准库或 provider 依赖。公共包会写入 `RUNTIME-NOTICE.txt` 标明 `embedded` 或 `thin-local`；只有前者才包含完整 Python 标准运行时。模型资产和可选 ASR provider 仍需单独准备。Tauri 生成的 MSI/NSIS 仅证明桌面壳完成构建，不等同于已经验证离线自包含安装。
 
 ## How To Use
 
 1. 打开桌面应用或访问后端托管的前端页面。
 2. 在任务创建区域选择输入类型：视频、音频、字幕或批量。
-3. 拖入文件，或通过文件选择器选择输入路径。
+3. 桌面端拖入或选择输入路径；外部 UI 通过本机路径浏览器选择，或直接填写后端所在本机的完整路径。
 4. 在配置页选择 ASR Preset、源语言、目标语言和是否翻译。
-5. 展开 LLM Profile，配置翻译模型、API Key 和 API 地址，然后点击“保存配置”。
+5. 在“翻译服务”中新增服务，填写服务名称、模型名称、模型 ID、Base URL 和 API Key；测试通过后保存，或直接“保存并设为主要”。
 6. 创建任务并等待输出。
+
+远程服务的高级设置包含单次字幕条数、单次请求字符、最大输出 Tokens、Thinking 和 Reasoning effort。基础模式会按服务限制分段，并把前后字幕作为只读上下文；模型只能修改文本，cue ID、顺序和时间戳必须完整保持。HTTP 成功但结构不完整的响应会进入下一 fallback，而不会发布残缺字幕。
+
+如果视频已经完成 ASR，但远程翻译阶段失败，可以直接复用保留的 ASR JSON 继续后处理，不重新读取视频或运行 ASR：
+
+```powershell
+python scripts\reprocess_subtitle_json.py --config C:\path\to\config.json --source-json C:\path\to\asr.json --media C:\path\to\movie.mp4 --profile my-service --content-profile jav
+```
+
+进阶模式的原文纠正和翻译共用受限分段契约：相邻字幕仅作为只读上下文，模型只能修改当前字幕文本。丢条、重复、乱序、改时间和截断响应会判为失败并尝试已配置的备用服务。原始识别结果和纠正结果分别保留。
 
 输出规则：
 
 - 视频翻译结果固定发布为输入目录旁的精确同名字幕，例如 `movie.mp4` 对应 `movie.srt`；音频和字幕任务沿用安全的 `chinese_srt_path` 命名。
 - 原文、ASR 候选、整理/校正 SRT、JSON 和 artifact sidecar 全部保存在专用的 `字幕临时文件` 树中。该目录会保留用于复查，批量扫描会主动剪枝，不会把其中的文件当成输入。
-- 任务创建中的“临时文件位置”只选择临时树的上级目录；留空时在输入目录创建 `字幕临时文件`。浏览器上传没有本地原始目录，最终字幕保存在受管上传 output 根。
+- 任务创建中的“临时文件位置”只选择临时树的上级目录；留空时在输入目录创建 `字幕临时文件`。外部 UI 与桌面端共用同一条本机任务执行链，可通过本机路径浏览器或手工输入绝对路径；媒体不会经过浏览器上传，也不会复制到上传缓存。
 - 翻译开启时会写出目标中文字幕文件，例如 `movie.srt`。
 - 翻译关闭时任务输出指向整理后的原文字幕，不生成中文字幕文件。
 
@@ -129,16 +139,15 @@ flowchart LR
     API --> Task["TaskRegistry / BatchRegistry"]
     Task --> Media["AudioService\nffmpeg / ffprobe"]
     Task --> SubtitleInput["SRT input"]
-    Media --> Mode{"workflow mode"}
-    Mode -- "basic" --> PrimaryASR["Selected ASR"]
-    Mode -- "advanced" --> ThreeASR["Three complete ASR tracks"]
+    Media --> PrimaryASR["Selected ASR: one pass"]
     SubtitleInput --> Normalize["Local JSON normalization"]
     PrimaryASR --> Normalize
-    ThreeASR --> Correct["Whole-document LLM correction"]
-    Correct --> Translate["Whole-document LLM translation"]
     Normalize --> Decision{"translation.enabled?"}
     Decision -- "No" --> Artifacts["Temporary artifact tree"]
-    Decision -- "Yes" --> Translate
+    Decision -- "Yes" --> Mode{"workflow mode"}
+    Mode -- "basic" --> Translate["Contextual chunk translation"]
+    Mode -- "advanced" --> Correct["Single-source text correction"]
+    Correct --> Translate
     Translate --> Artifacts
     Artifacts --> Publish["Exact final subtitle publisher"]
 ```
@@ -184,7 +193,7 @@ release/config.json
 - `.env*`、`models/`、`release/embedded-python/`、`cache/`、`logs/`、`.tmp-tests/`、`artifacts/` 默认被忽略。
 - 对外发布包前，应使用 `build_public_release.ps1` 生成独立目录，并检查 `RUNTIME-NOTICE.txt`。
 - 默认配置中的 API Key 为空，公开仓库不包含个人凭证。
-- 配置读取接口只返回 API Key 掩码；未修改的掩码在保存时会保留本机真实密钥。
+- 配置读取与导出接口不返回 API Key；服务接口使用显式的“保留、替换、清除”凭据动作，避免空值误删密钥。
 
 ## Supported Inputs
 
@@ -199,15 +208,34 @@ release/config.json
 
 ## Basic And Advanced Workflows
 
-基础和进阶工作流共享同一份全文 JSON 契约，但输入准备方式不同：
+基础和进阶工作流共享同一份单轨原文 JSON，差异只在纠正与翻译阶段：
 
-- **基础模式**：媒体使用用户选择的单一路 ASR；已有 SRT 直接进入本地规范化。系统完成确定性的合并、切分与 JSON 转换后，以一次全文请求执行翻译。
-- **进阶模式**：仅接受媒体输入，并生成三份完整 ASR 候选文档。远程 LLM 先根据三份全文 JSON 生成完整校正文档，再以第二次全文请求生成完整译文。
+- **基础模式**：媒体使用用户选择的单一路 ASR；已有 SRT 直接进入本地规范化。系统完成确定性的合并、切分与 JSON 转换后，按服务上限分段翻译，并提供相邻上下文。
+- **进阶模式**：支持音视频和 SRT。音视频只识别一次，先按相邻上下文保守纠正原文，再将纠正结果翻译成中文。原文、纠正和译文均可追溯，两个阶段都不能增删字幕或改时间轴。
 - **内容标签**：选择 `JAV` 时，校正与翻译请求都会附加对应的内容语境规则。
 - **可审计产物**：ASR 候选、原文、校正结果、译文的 JSON/SRT 和 sidecar 都保存在 `字幕临时文件` 树中。
 - **最终发布**：视频任务只把完成后的精确同名 `.srt` 原子发布到源视频旁；未知或被用户修改的同名目标不会被静默覆盖。
 
-全文 LLM 请求可能包含完整字幕文本。需要完全本地处理时，应关闭远程翻译，或配置本地兼容的 completion 服务。
+LLM 请求包含当前字幕片段及相邻上下文。需要完全本地处理时，应关闭远程翻译，或配置本地兼容的 completion 服务。
+
+## Remote Translation Services
+
+设置页把常规设置与翻译服务分别保存。翻译服务列表直接展示当前主要服务、模型和凭据状态；新增或编辑服务在独立对话框中完成，低频网络参数收纳在“高级设置”，备用链默认折叠。每个 OpenAI Chat Completions 兼容服务支持自定义：
+
+- API 根地址（Base URL），例如 `https://api.example.com/v1`；不要填写完整的 `/chat/completions` 地址。
+- 服务名称：只用于标识这组本地配置。
+- 模型名称（`model_name`）：只用于界面展示。
+- 模型 ID（`model_id`）：实际发送给 provider 的模型值。
+- Bearer API Key，或无需鉴权的本地兼容服务。
+- API Key 环境变量名、请求超时、网络重试次数、Thinking 和 Reasoning 参数。
+
+主/备用链只接受当前统一 JSON 管线可执行的 OpenAI-compatible Profile。内置 `local_ct2_nllb` 仍可用于旧本地翻译路径，但不会被静默加入或跳过于该远程链路。
+
+公网地址必须使用 HTTPS。HTTP 只允许显式开启后的 `localhost`、loopback IP 或 `host.docker.internal`；远程请求不会跟随重定向。Base URL 中的 `/v1` 等子路径会原样保留，应用只在末尾追加 `/chat/completions`。
+
+更推荐在启动应用前设置环境变量，并在 Profile 中只保存变量名。直接输入 API Key 是为了兼容 0.1.x 配置，会以明文写入本机 `config.json`，当前版本不提供 Keychain 加密存储。读取配置、导出配置和错误响应不会返回真实 Key。
+
+“测试连接（可能计费）”可在保存前测试当前草稿，也可测试已保存服务。它只向单个服务发送一次固定短请求，不会发送字幕内容、自动重试或尝试备用链。修改 Base URL、模型 ID、鉴权或其他请求字段后，旧的成功状态立即失效。该请求仍可能被 provider 计费。
 
 ## Development
 
@@ -268,7 +296,25 @@ The public package is written only under `artifacts/`; local `config.json`, cach
 
 ## Release Notes
 
-当前公开版本：`0.1.3`
+当前开发版本：`0.2.0`（尚未发布）
+
+最新公开版本：[`v0.1.3`](https://github.com/Zenith-Angle/VideoSubtitle/releases/tag/v0.1.3)
+
+### 0.2.0
+
+- 移除三轨识别，基础/进阶共用所选 ASR 的一次识别；SRT 同样支持进阶纠正。
+- 纠正和翻译按服务预算分段，保留 ID、顺序、时间轴，拒绝丢条、重复和截断结果。
+- 冻结任务配置，关闭翻译时不依赖远程服务；失败和取消时保留原文、不发布不完整译文。
+- 修复快速构建清空 Python 依赖、转换失败遗留临时音频，以及界面错误反馈丢失。
+
+### 0.1.4
+
+- 新增可自定义 Base URL、API Key、环境变量引用和 Model Name 的远程翻译 Profile。
+- 新增主 Profile 与有序 fallback 配置，基础和进阶任务都会冻结并使用实际选定链路。
+- 新增显式计费提示的真实连接测试，以及禁止重定向、HTTPS/本机 HTTP 门禁和有限网络重试。
+- 配置格式升级到 v2；旧配置迁移前自动保留 `.pre-v2.bak`，且不删除已有凭据。
+
+### 0.1.3
 
 - 支持常见音频格式直接输入。
 - 支持 `.m4s` 音频任务推断。
@@ -276,7 +322,7 @@ The public package is written only under `artifacts/`; local `config.json`, cach
 - 新增“是否翻译”开关。
 - 公开 Release 使用独立脱敏发布包，并显式标注运行时完整性。
 - 新增基础/进阶工作流，可在任务创建时独立选择。
-- 基础模式采用本地 JSON 规范化与单次全文翻译；进阶模式采用三路完整 ASR、全文校正和全文翻译。
+- 基础模式采用单轨 ASR 与上下文翻译；进阶模式对同一份原文先纠正再翻译。
 - 新增 `JAV` 内容标签，为全文校正与翻译附加专用语境规则。
 - 中间 JSON/SRT/sidecar 统一进入 `字幕临时文件`，视频旁只发布完成后的精确同名字幕。
 - 更新应用品牌图标及前端、Tauri 和 release 静态资源。

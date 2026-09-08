@@ -1,11 +1,17 @@
 import type {
   AppConfig,
+  GlobalConfigPatch,
   HealthResponse,
+  LlmProfileTestResponse,
+  LocalPathBrowseRequest,
+  LocalPathBrowseResponse,
   LogEntry,
   ModelStatus,
   SubtitleTaskRequest,
   TaskRecord,
-  UploadRecord,
+  TranslationServiceMutation,
+  TranslationServicesState,
+  TranslationServiceTestRequest,
 } from "./types";
 
 const DEFAULT_BACKEND_URL = "http://127.0.0.1:18923";
@@ -78,8 +84,14 @@ export const defaultConfig: AppConfig = {
       provider: "openai-completions",
       api: "openai-completions",
       model: "deepseek-v4-flash",
-      api_key: "",
       base_url: "https://api.deepseek.com",
+      auth_mode: "bearer",
+      allow_insecure_http: false,
+      api_key_env: "",
+      request_retries: 2,
+      max_cues_per_request: 80,
+      max_request_chars: 48_000,
+      max_output_tokens: 8_192,
       thinking: "disabled",
       reasoning_effort: "",
       timeout: 180,
@@ -90,8 +102,11 @@ export const defaultConfig: AppConfig = {
       name: "NLLB 200 CT2",
       provider: "local_ct2",
       model: "nllb-200-distilled-600m-ct2",
-      api_key: "",
       base_url: "",
+      auth_mode: "none",
+      allow_insecure_http: false,
+      api_key_env: "",
+      request_retries: 0,
       timeout: 180,
       enabled: true,
     },
@@ -231,16 +246,11 @@ export const api = {
       body: JSON.stringify(payload),
     }, backendUrl);
   },
-  async uploadFile(file: File, backendUrl?: string) {
-    const response = await authorizedFetch("/api/uploads", {
+  browseLocalPaths(payload: LocalPathBrowseRequest, backendUrl?: string) {
+    return request<LocalPathBrowseResponse>("/api/local-paths/browse", {
       method: "POST",
-      headers: { "X-VideoSubtitle-Filename": encodeURIComponent(file.name) },
-      body: file,
+      body: JSON.stringify(payload),
     }, backendUrl);
-    if (!response.ok) {
-      throw new ApiError(await responseErrorMessage(response, `上传失败: ${response.status}`), response.status);
-    }
-    return (await response.json()) as UploadRecord;
   },
   async downloadArtifact(taskId: string, kind: "original" | "translated", backendUrl?: string) {
     const response = await authorizedFetch(
@@ -275,6 +285,41 @@ export const api = {
     return request<AppConfig>("/api/config", {
       method: "PUT",
       body: JSON.stringify(config),
+    }, backendUrl);
+  },
+  saveGlobalConfig(config: GlobalConfigPatch, backendUrl?: string) {
+    return request<AppConfig>("/api/config/global", {
+      method: "PUT",
+      body: JSON.stringify(config),
+    }, backendUrl);
+  },
+  testTranslationService(payload: TranslationServiceTestRequest, backendUrl?: string) {
+    return request<LlmProfileTestResponse>("/api/config/llm/services/test", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }, backendUrl);
+  },
+  saveTranslationService(serviceId: string, payload: TranslationServiceMutation, backendUrl?: string) {
+    return request<TranslationServicesState>(`/api/config/llm/services/${encodeURIComponent(serviceId)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }, backendUrl);
+  },
+  deleteTranslationService(serviceId: string, backendUrl?: string) {
+    return request<TranslationServicesState>(`/api/config/llm/services/${encodeURIComponent(serviceId)}`, {
+      method: "DELETE",
+    }, backendUrl);
+  },
+  setTranslationServiceChain(chain: string[], backendUrl?: string) {
+    return request<TranslationServicesState>("/api/config/llm/services/chain", {
+      method: "PUT",
+      body: JSON.stringify({ chain }),
+    }, backendUrl);
+  },
+  testLlmProfile(profileId: string, backendUrl?: string) {
+    return request<LlmProfileTestResponse>(`/api/config/llm/profiles/${encodeURIComponent(profileId)}/test`, {
+      method: "POST",
+      body: JSON.stringify({ acknowledge_cost: true }),
     }, backendUrl);
   },
   listModels(backendUrl?: string) {

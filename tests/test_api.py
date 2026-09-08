@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 from video_subtitle.api.routes.config import from_frontend_config, to_frontend_config
 
@@ -18,7 +20,7 @@ def test_health_config_and_models(app) -> None:
     health = client.get("/api/health").json()
     assert health["status"] == "online"
     assert health["legacy_status"] == "ok"
-    assert health["version"] == "0.1.3"
+    assert health["version"] == "0.2.0"
     cfg = client.get("/api/config").json()
     assert cfg["asr"]["preset"] == "sensevoice-optimized"
     assert cfg["asr"]["engine"] == "sensevoice"
@@ -28,6 +30,65 @@ def test_health_config_and_models(app) -> None:
     assert any(item["key"] == "sensevoice-optimized" for item in models)
     assert any(item["key"] == "whisperx-silero-optimized" for item in models)
     assert not any(item["key"] in {"large-v3", "medium", "small", "base", "tiny"} for item in models)
+
+
+def test_local_path_browser_lists_backend_files(app, tmp_path) -> None:
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    movie = media_dir / "movie.mp4"
+    movie.write_bytes(b"video")
+    (media_dir / "season").mkdir()
+    client = authenticated_client(app)
+
+    response = client.post(
+        "/api/local-paths/browse",
+        json={"path": str(media_dir)},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["current_path"] == str(media_dir.resolve())
+    assert payload["parent_path"] == str(tmp_path.resolve())
+    assert [(item["name"], item["is_dir"]) for item in payload["entries"]] == [
+        ("season", True),
+        ("movie.mp4", False),
+    ]
+    assert payload["entries"][1]["path"] == str(movie.resolve())
+
+
+def test_local_path_browser_uses_parent_for_file_initial_path(app, tmp_path) -> None:
+    movie = tmp_path / "movie.mp4"
+    movie.write_bytes(b"video")
+    client = authenticated_client(app)
+
+    response = client.post("/api/local-paths/browse", json={"path": str(movie)})
+
+    assert response.status_code == 200
+    assert response.json()["current_path"] == str(tmp_path.resolve())
+
+
+def test_local_path_browser_rejects_relative_paths(app) -> None:
+    client = authenticated_client(app)
+
+    response = client.post("/api/local-paths/browse", json={"path": "relative/media"})
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "本机路径必须是绝对路径"
+
+
+def test_local_path_browser_bounds_large_directory_listing(app, tmp_path) -> None:
+    media_dir = tmp_path / "many"
+    media_dir.mkdir()
+    for index in range(501):
+        (media_dir / f"clip-{index:03d}.mp4").touch()
+    client = authenticated_client(app)
+
+    response = client.post("/api/local-paths/browse", json={"path": str(media_dir)})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["truncated"] is True
+    assert len(payload["entries"]) == 500
 
 
 def test_browser_upload_preserves_safe_original_filename(app) -> None:
@@ -95,8 +156,28 @@ def test_uploaded_task_has_single_owner_and_downloadable_artifacts(app, monkeypa
 def test_config_chain_api(app) -> None:
     client = authenticated_client(app)
     response = client.put("/api/config/llm/chain", json={"chain": ["deepseek_flash", "local_ct2_nllb"]})
-    assert response.status_code == 200
-    assert client.get("/api/config/llm/chain").json()["chain"] == ["deepseek_flash", "local_ct2_nllb"]
+    assert response.status_code == 400
+    assert "不支持" in response.json()["detail"]
+    assert client.get("/api/config/llm/chain").json()["chain"] == ["deepseek_flash"]
+
+
+@pytest.mark.parametrize(
+    "primary,fallback",
+    [
+        ("missing", []),
+        ("deepseek_flash", ["deepseek_flash"]),
+        ("local_ct2_nllb", []),
+    ],
+)
+def test_full_config_update_rejects_invalid_completion_chain(app, primary, fallback) -> None:
+    client = authenticated_client(app)
+
+    response = client.put(
+        "/api/config",
+        json={"translation": {"primary_profile": primary, "fallback_chain": fallback}},
+    )
+
+    assert response.status_code == 400
 
 
 def test_profile_connection_check_does_not_claim_network_success(app) -> None:
@@ -107,6 +188,128 @@ def test_profile_connection_check_does_not_claim_network_success(app) -> None:
     assert response.status_code == 200
     assert response.json()["ok"] is False
     assert response.json()["validation"] == "format_only"
+    assert response.json()["request_sent"] is False
+    assert response.json()["cost_risk"] is True
+
+
+def test_profile_connection_check_runs_one_real_probe_after_cost_ack(app, config_manager, monkeypatch) -> None:
+    import video_subtitle.api.routes.config as config_route
+
+    captured = {}
+
+    class FakeTransport:
+        def __init__(self, config):
+            captured["config"] = config
+
+        def probe_chat_completion(self):
+            captured["calls"] = captured.get("calls", 0) + 1
+            return {"choices": [{"message": {"content": "OK"}}]}
+
+    monkeypatch.setenv("TEST_REMOTE_API_KEY", "environment-secret")
+    monkeypatch.setattr(config_route, "RemoteTransport", FakeTransport)
+    config_manager.upsert_profile(
+        "remote",
+        {
+            "provider": "openai-completions",
+            "model_id": "model-1",
+            "base_url": "https://gateway.example.test/vendor/v1",
+            "api_key": "stored-secret",
+            "api_key_env": "TEST_REMOTE_API_KEY",
+            "auth_mode": "bearer",
+            "request_retries": 5,
+        },
+    )
+
+    response = authenticated_client(app).post(
+        "/api/config/llm/profiles/remote/test",
+        json={"acknowledge_cost": True},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+    assert response.json()["request_sent"] is True
+    assert captured["calls"] == 1
+    assert captured["config"].api_key == "environment-secret"
+    assert captured["config"].request_retries == 0
+
+
+def test_config_api_rejects_unsafe_remote_url_without_persisting(app, config_manager) -> None:
+    client = authenticated_client(app)
+    before = config_manager.get()
+    payload = client.get("/api/config").json()
+    payload["llm_profiles"].append(
+        {
+            "id": "unsafe",
+            "name": "unsafe",
+            "provider": "openai-completions",
+            "model": "model",
+            "base_url": "http://api.example.test/v1",
+            "auth_mode": "none",
+            "enabled": False,
+        }
+    )
+
+    response = client.put("/api/config", json=payload)
+
+    assert response.status_code == 400
+    assert "HTTPS" in response.json()["detail"]
+    assert config_manager.get() == before
+
+
+def test_profile_api_key_patch_has_preserve_clear_and_replace_states() -> None:
+    existing = {
+        "llm": {
+            "profiles": {
+                "remote": {
+                    "provider": "openai-completions",
+                    "model_id": "model",
+                    "base_url": "https://example.invalid/v1",
+                    "api_key": "old-secret",
+                }
+            }
+        }
+    }
+
+    def converted(api_key_marker=...):
+        profile = {
+            "id": "remote",
+            "provider": "openai-completions",
+            "model": "model",
+            "base_url": "https://example.invalid/v1",
+        }
+        if api_key_marker is not ...:
+            profile["api_key"] = api_key_marker
+        return from_frontend_config({"llm_profiles": [profile]}, existing)["llm"]["profiles"]["remote"]
+
+    assert converted()["api_key"] == "old-secret"
+    assert converted("********")["api_key"] == "old-secret"
+    assert converted(None)["api_key"] == ""
+    assert converted("")["api_key"] == ""
+    assert converted("new-secret")["api_key"] == "new-secret"
+
+
+def test_profile_display_name_round_trips_separately_from_stable_id() -> None:
+    backend = from_frontend_config(
+        {
+            "llm_profiles": [
+                {
+                    "id": "stable-id",
+                    "name": "Local Gateway",
+                    "provider": "openai-completions",
+                    "model": "model",
+                    "base_url": "https://gateway.example.test/v1",
+                    "auth_mode": "none",
+                }
+            ],
+            "translation": {"primary_profile": "stable-id", "fallback_chain": []},
+        }
+    )
+
+    frontend = to_frontend_config(backend)
+
+    assert backend["llm"]["profiles"]["stable-id"]["display_name"] == "Local Gateway"
+    assert frontend["llm_profiles"][0]["id"] == "stable-id"
+    assert frontend["llm_profiles"][0]["name"] == "Local Gateway"
 
 
 def test_clear_logs_truncates_backend_logs(app, config_manager) -> None:
@@ -175,6 +378,9 @@ def test_frontend_config_merges_primary_and_fallback_chain() -> None:
                 "api_key": "",
                 "base_url": "https://api.deepseek.com",
                 "thinking": "disabled",
+                "max_cues_per_request": 50,
+                "max_request_chars": 48_000,
+                "max_output_tokens": 8_192,
                 "reasoning_effort": "",
                 "prompt_format": "numbered",
                 "temperature": 0.2,
@@ -191,14 +397,81 @@ def test_frontend_config_merges_primary_and_fallback_chain() -> None:
 
     backend_cfg = from_frontend_config(frontend_cfg)
 
-    assert backend_cfg["llm"]["fallback_chain"] == ["deepseek_flash", "local_ct2_nllb"]
+    assert backend_cfg["llm"]["fallback_chain"] == [
+        "deepseek_flash",
+        "local_ct2_nllb",
+        "deepseek_flash",
+    ]
     assert backend_cfg["translation"]["enabled"] is False
     assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["api"] == "openai-completions"
     assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["thinking"] == "disabled"
+    assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["max_cues_per_request"] == 50
+    assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["max_request_chars"] == 48_000
+    assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["max_output_tokens"] == 8_192
     assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["prompt_format"] == "numbered"
     assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["temperature"] == 0.2
     assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["top_p"] == 0.8
     assert backend_cfg["llm"]["profiles"]["deepseek_flash"]["think"] is False
+
+
+def test_remote_long_document_limits_survive_complete_frontend_round_trip() -> None:
+    backend_cfg = {
+        "llm": {
+            "timeout": 60,
+            "fallback_chain": ["remote"],
+            "profiles": {
+                "remote": {
+                    "display_name": "Remote",
+                    "provider": "openai-completions",
+                    "api": "openai-completions",
+                    "model_id": "model-id",
+                    "base_url": "https://api.example.test/v1",
+                    "auth_mode": "none",
+                    "max_cues_per_request": 50,
+                    "max_request_chars": 48_000,
+                    "max_output_tokens": 8_192,
+                }
+            },
+        },
+        "translation": {},
+        "asr": {},
+        "paths": {},
+    }
+
+    frontend_cfg = to_frontend_config(backend_cfg)
+    restored = from_frontend_config(frontend_cfg, backend_cfg)
+    profile = restored["llm"]["profiles"]["remote"]
+
+    assert profile["max_cues_per_request"] == 50
+    assert profile["max_request_chars"] == 48_000
+    assert profile["max_output_tokens"] == 8_192
+
+
+def test_public_config_never_exposes_credentials_embedded_in_url() -> None:
+    cfg = {
+        "llm": {
+            "timeout": 60,
+            "fallback_chain": ["remote"],
+            "profiles": {
+                "remote": {
+                    "provider": "openai-completions",
+                    "model_id": "model",
+                    "base_url": "https://user:secret@example.test/v1",
+                    "api_key": "another-secret",
+                }
+            },
+        },
+        "translation": {},
+        "asr": {},
+        "paths": {},
+    }
+
+    public = to_frontend_config(cfg)
+    serialized = json.dumps(public)
+
+    assert public["llm_profiles"][0]["base_url"] == ""
+    assert public["llm"]["profiles"]["remote"]["base_url"] == ""
+    assert "secret" not in serialized
 
 
 def test_frontend_config_preserves_subtitle_planning_options() -> None:
@@ -236,6 +509,248 @@ def test_frontend_source_language_is_persisted_to_asr() -> None:
     )
 
     assert backend_cfg["asr"]["language"] == "ja"
+
+
+def test_translation_services_api_keeps_credentials_private_and_model_name_compatible(app, config_manager) -> None:
+    client = authenticated_client(app)
+    response = client.put(
+        "/api/config/llm/services/gateway",
+        json={
+            "profile": {
+                "display_name": "My Gateway",
+                "provider": "openai-completions",
+                "model_id": "provider-model-id",
+                "model_name": "Readable Model",
+                "base_url": "https://gateway.example.test/v1",
+                "auth_mode": "bearer",
+                "request_retries": 4,
+                "timeout": 91,
+                "max_cues_per_request": 60,
+                "max_request_chars": 64000,
+                "max_output_tokens": 12288,
+                "system_prompt": "Translate faithfully.",
+            },
+            "credential_action": "replace",
+            "api_key": "new-secret-value",
+            "make_primary": True,
+        },
+    )
+
+    assert response.status_code == 200
+    state = response.json()
+    assert state["primary_service"] == "gateway"
+    service = next(item for item in state["services"] if item["id"] == "gateway")
+    assert service["service_name"] == "My Gateway"
+    assert service["model_id"] == "provider-model-id"
+    assert service["model_name"] == "Readable Model"
+    assert service["request_retries"] == 4
+    assert service["timeout"] == 91
+    assert service["max_cues_per_request"] == 60
+    assert service["max_request_chars"] == 64000
+    assert service["max_output_tokens"] == 12288
+    assert service["system_prompt"] == "Translate faithfully."
+    assert "new-secret-value" not in json.dumps(state)
+    assert config_manager.llm_profiles()["gateway"]["api_key"] == "new-secret-value"
+    public_service = next(
+        item for item in client.get("/api/config").json()["llm_profiles"] if item["id"] == "gateway"
+    )
+    assert public_service["model_name"] == "Readable Model"
+    assert public_service["max_cues_per_request"] == 60
+
+    keep = client.put(
+        "/api/config/llm/services/gateway",
+        json={
+            "profile": {"model_name": "Updated label"},
+            "credential_action": "keep",
+        },
+    )
+    assert keep.status_code == 200
+    assert config_manager.llm_profiles()["gateway"]["api_key"] == "new-secret-value"
+    assert config_manager.llm_profiles()["gateway"]["max_request_chars"] == 64000
+
+    clear = client.put(
+        "/api/config/llm/services/gateway",
+        json={"profile": {}, "credential_action": "clear"},
+    )
+    assert clear.status_code == 200
+    assert config_manager.llm_profiles()["gateway"]["api_key"] == ""
+
+    rejected = client.put(
+        "/api/config/llm/services/new-service",
+        json={"profile": {}, "credential_action": "keep"},
+    )
+    assert rejected.status_code == 400
+
+
+def test_translation_services_draft_probe_is_gated_once_and_never_persists(app, config_manager, monkeypatch) -> None:
+    import video_subtitle.api.routes.config as config_route
+
+    calls = 0
+
+    class FakeTransport:
+        def __init__(self, config):
+            self.config = config
+
+        def probe_chat_completion(self):
+            nonlocal calls
+            calls += 1
+            return {"choices": [{"message": {"content": "OK"}}]}
+
+    monkeypatch.setattr(config_route, "RemoteTransport", FakeTransport)
+    payload = {
+        "profile": {
+            "provider": "openai-completions",
+            "model_id": "draft-model",
+            "base_url": "https://draft.example.test/v1",
+            "auth_mode": "bearer",
+        },
+        "credential_action": "replace",
+        "api_key": "draft-secret",
+    }
+    gated = authenticated_client(app).post("/api/config/llm/services/test", json=payload)
+    assert gated.status_code == 200
+    assert gated.json()["request_sent"] is False
+    assert calls == 0
+    assert "draft" not in config_manager.llm_profiles()
+
+    sent = authenticated_client(app).post(
+        "/api/config/llm/services/test", json={**payload, "acknowledge_cost": True}
+    )
+    assert sent.status_code == 200
+    assert sent.json()["ok"] is True
+    assert sent.json()["request_sent"] is True
+    assert calls == 1
+    assert "draft-secret" not in json.dumps(sent.json())
+    assert "draft" not in config_manager.llm_profiles()
+
+
+@pytest.mark.parametrize(
+    ("profile", "expected_message"),
+    [
+        (
+            {
+                "provider": "openai-completions",
+                "model_id": "draft-model",
+                "base_url": "http://remote.example.test/v1",
+                "auth_mode": "none",
+            },
+            "HTTPS",
+        ),
+        (
+            {
+                "provider": "openai-completions",
+                "model_id": "draft-model",
+                "base_url": "https://draft.example.test/v1",
+                "auth_mode": "none",
+                "timeout": 0,
+            },
+            "配置无效",
+        ),
+        (
+            {
+                "provider": "openai-completions",
+                "model_id": "draft-model",
+                "base_url": "https://draft.example.test/v1",
+                "auth_mode": "bearer",
+            },
+            "凭据",
+        ),
+    ],
+)
+def test_translation_service_cost_gate_runs_local_validation_without_network(app, profile, expected_message) -> None:
+    response = authenticated_client(app).post(
+        "/api/config/llm/services/test",
+        json={
+            "profile": profile,
+            "credential_action": "clear",
+            "acknowledge_cost": False,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["request_sent"] is False
+    assert response.json()["validation"] == "format_only"
+    assert expected_message in response.json()["message"]
+
+
+def test_translation_service_can_replace_an_inline_key_with_an_environment_reference(app, config_manager) -> None:
+    client = authenticated_client(app)
+    response = client.put(
+        "/api/config/llm/services/env-gateway",
+        json={
+            "profile": {
+                "display_name": "Environment Gateway",
+                "provider": "openai-completions",
+                "model_id": "environment-model",
+                "model_name": "Environment Model",
+                "base_url": "https://environment.example.test/v1",
+                "auth_mode": "bearer",
+                "api_key_env": "VIDEOSUBTITLE_TEST_GATEWAY_KEY",
+            },
+            "credential_action": "replace",
+        },
+    )
+
+    assert response.status_code == 200
+    service = next(item for item in response.json()["services"] if item["id"] == "env-gateway")
+    assert service["credential_source"] == "environment"
+    assert service["api_key_configured"] is False
+    stored = config_manager.llm_profiles()["env-gateway"]
+    assert stored["api_key_env"] == "VIDEOSUBTITLE_TEST_GATEWAY_KEY"
+    assert stored["api_key"] == ""
+
+def test_translation_service_probe_accepts_reasoning_only_compatible_response(app, monkeypatch) -> None:
+    import video_subtitle.api.routes.config as config_route
+
+    class ReasoningTransport:
+        def __init__(self, config):
+            self.config = config
+
+        def probe_chat_completion(self):
+            return {"choices": [{"message": {"content": None, "reasoning_content": "OK"}}]}
+
+    monkeypatch.setattr(config_route, "RemoteTransport", ReasoningTransport)
+    response = authenticated_client(app).post(
+        "/api/config/llm/services/test",
+        json={
+            "profile": {
+                "provider": "openai-completions",
+                "model_id": "reasoning-model",
+                "base_url": "https://reasoning.example.test/v1",
+                "auth_mode": "none",
+            },
+            "credential_action": "clear",
+            "acknowledge_cost": True,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+
+
+def test_global_config_cannot_change_services_or_chain(app, config_manager) -> None:
+    client = authenticated_client(app)
+    before = config_manager.get()
+    updated = client.put("/api/config/global", json={"translation": {"batch_size": 12}})
+    assert updated.status_code == 200
+    assert config_manager.get()["translation"]["batch_size"] == 12
+    assert config_manager.fallback_chain() == before["llm"]["fallback_chain"]
+
+    rejected = client.put(
+        "/api/config/global",
+        json={"translation": {"primary_profile": "local_ct2_nllb"}},
+    )
+    assert rejected.status_code == 400
+    assert config_manager.fallback_chain() == before["llm"]["fallback_chain"]
+
+
+def test_translation_services_chain_route_uses_the_atomic_chain_validation(app) -> None:
+    client = authenticated_client(app)
+    rejected = client.put("/api/config/llm/services/chain", json={"chain": ["missing"]})
+    assert rejected.status_code == 400
+    state = client.put("/api/config/llm/services/chain", json={"chain": ["deepseek_flash"]})
+    assert state.status_code == 200
+    assert state.json()["primary_service"] == "deepseek_flash"
 
 
 def test_create_task_infers_subtitle_kind(app, tmp_path, monkeypatch) -> None:

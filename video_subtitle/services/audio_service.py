@@ -102,9 +102,14 @@ class AudioService:
         try:
             self._invoke_media_probe(cmd, should_stop=should_stop)
         except FileNotFoundError as exc:
+            output.unlink(missing_ok=True)
             raise RuntimeError("FFmpeg 不可用，请在配置中设置 ffmpeg_path。") from exc
         except subprocess.CalledProcessError as exc:
+            output.unlink(missing_ok=True)
             raise RuntimeError(f"音频转换失败: {exc.stderr}") from exc
+        except BaseException:
+            output.unlink(missing_ok=True)
+            raise
         if progress_callback:
             progress_callback(100, "音频准备完成")
         return output

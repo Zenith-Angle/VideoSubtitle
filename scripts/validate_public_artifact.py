@@ -10,6 +10,12 @@ from typing import Any
 SENSITIVE_KEY = re.compile(r"(?i)(api[-_]?key|access[-_]?token|secret|password)")
 TOKEN_VALUE = re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")
 WINDOWS_ABSOLUTE_PATH = re.compile(r"(?i)(?<![A-Za-z0-9_])[A-Z]:\\")
+PUBLIC_UI_PATH_EXAMPLES = (
+    r"E:\媒体\video.mp4",
+    r"E:\媒体目录",
+    r"E:\\媒体\\video.mp4",
+    r"E:\\媒体目录",
+)
 TEXT_SUFFIXES = {".json", ".toml", ".yaml", ".yml", ".env", ".txt", ".md", ".ps1", ".py", ".js", ".html"}
 FORBIDDEN_RUNTIME_PATHS = {
     "embedded-python/backend/cache",
@@ -28,6 +34,13 @@ def _contains_json_secret(value: Any) -> bool:
     elif isinstance(value, list):
         return any(_contains_json_secret(item) for item in value)
     return False
+
+
+def _contains_private_windows_path(text: str) -> bool:
+    sanitized = text
+    for example in PUBLIC_UI_PATH_EXAMPLES:
+        sanitized = sanitized.replace(example, "")
+    return WINDOWS_ABSOLUTE_PATH.search(sanitized) is not None
 
 
 def validate(root: Path) -> list[str]:
@@ -62,7 +75,7 @@ def validate(root: Path) -> list[str]:
             "embedded-python",
             "backend",
         )
-        if not is_embedded_library and WINDOWS_ABSOLUTE_PATH.search(text):
+        if not is_embedded_library and _contains_private_windows_path(text):
             errors.append(f"absolute Windows path: {relative_display}")
     return sorted(set(errors))
 

@@ -84,7 +84,7 @@ export function App() {
 
       <div className="workspace">
         <aside className="left-rail">
-          <TaskCreator config={config} draft={draft} setDraft={setDraft} onCreate={actions.createTask} onCreateUploads={actions.createUploadedTasks} />
+          <TaskCreator config={config} draft={draft} setDraft={setDraft} onCreate={actions.createTask} />
           <ModelPanel models={models} />
         </aside>
         <section className="center-rail">
@@ -97,7 +97,13 @@ export function App() {
             contentProfile={draft.contentProfile === "jav" ? "jav" : "general"}
             setContentProfile={(contentProfile) => setDraft({ ...draft, contentProfile })}
             setConfig={actions.setConfig}
-            onSave={actions.saveConfig}
+            onSaveGlobal={actions.saveGlobalConfig}
+            serviceActions={{
+              test: actions.testTranslationService,
+              save: actions.saveTranslationService,
+              delete: actions.deleteTranslationService,
+              setChain: actions.setTranslationServiceChain,
+            }}
           />
         </aside>
       </div>

@@ -35,13 +35,6 @@ export interface SubtitleTaskRequest {
   fallback_chain: string[];
 }
 
-export interface UploadRecord {
-  upload_id: string;
-  original_name: string;
-  size: number;
-  kind: Exclude<TaskKind, "batch">;
-}
-
 export interface TaskArtifact {
   kind: "original" | "translated";
   basename: string;
@@ -99,8 +92,18 @@ export interface LlmProfile {
   provider: "local_ct2" | "openai_compatible" | "openai-completions" | string;
   api?: string;
   model?: string;
-  api_key?: string;
+  model_name?: string;
+  /** Omitted retains the saved credential; null or an empty string clears it. */
+  api_key?: string | null;
   api_key_configured?: boolean;
+  credential_source?: "config" | "environment" | "none";
+  auth_mode?: "bearer" | "none";
+  allow_insecure_http?: boolean;
+  api_key_env?: string;
+  request_retries?: number;
+  max_cues_per_request?: number;
+  max_request_chars?: number;
+  max_output_tokens?: number;
   base_url?: string;
   region?: string;
   thinking?: "enabled" | "disabled" | "";
@@ -112,6 +115,40 @@ export interface LlmProfile {
   timeout?: number;
   system_prompt?: string;
   enabled: boolean;
+}
+
+export type CredentialAction = "keep" | "replace" | "clear";
+
+export interface TranslationServicesState {
+  services: LlmProfile[];
+  primary_service: string;
+  fallback_chain: string[];
+}
+
+export interface TranslationServiceMutation {
+  profile: Record<string, unknown>;
+  credential_action: CredentialAction;
+  api_key?: string;
+  make_primary?: boolean;
+}
+
+export interface TranslationServiceTestRequest {
+  profile: Record<string, unknown>;
+  service_id?: string;
+  credential_action: CredentialAction;
+  api_key?: string;
+  acknowledge_cost: boolean;
+}
+
+export interface LlmProfileTestResponse {
+  ok: boolean;
+  validation: string;
+  message: string;
+  latency_ms?: number;
+  provider?: string;
+  model?: string;
+  request_sent: boolean;
+  cost_risk: boolean;
 }
 
 export interface AsrSettings {
@@ -165,6 +202,32 @@ export interface AppConfig {
     };
   };
   llm_profiles: LlmProfile[];
+}
+
+export interface GlobalConfigPatch {
+  workflow: AppConfig["workflow"];
+  paths: AppConfig["paths"];
+  asr: AppConfig["asr"];
+  translation: Omit<AppConfig["translation"], "primary_profile" | "fallback_chain">;
+}
+
+export interface LocalPathBrowseRequest {
+  path?: string;
+}
+
+export interface LocalPathEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number | null;
+}
+
+export interface LocalPathBrowseResponse {
+  current_path: string;
+  parent_path: string | null;
+  roots: string[];
+  entries: LocalPathEntry[];
+  truncated?: boolean;
 }
 
 export interface ProgressEvent {

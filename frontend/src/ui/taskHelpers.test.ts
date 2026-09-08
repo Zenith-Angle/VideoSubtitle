@@ -40,7 +40,7 @@ describe("task workflow settings", () => {
       ...defaultConfig,
       workflow: { mode: "advanced" },
       translation: { ...defaultConfig.translation, source_language: "auto" },
-    }, { ...draft, asrPreset: "whisperx-silero-optimized", sourceLanguage: "ja" }, true);
+    }, { ...draft, asrPreset: "whisperx-silero-optimized", sourceLanguage: "ja" });
 
     expect(payload.workflow_mode).toBe("advanced");
     expect(payload.asr_preset).toBe("whisperx-silero-optimized");
@@ -50,19 +50,18 @@ describe("task workflow settings", () => {
   });
 
   it("sends JAV content profile when selected", () => {
-    const payload = buildTaskPayload(defaultConfig, { ...draft, contentProfile: "jav" }, true);
+    const payload = buildTaskPayload(defaultConfig, { ...draft, contentProfile: "jav" });
 
     expect(payload.content_profile).toBe("jav");
   });
 
-  it("forces subtitle input to basic because advanced requires three ASR tracks", () => {
+  it("preserves advanced correction for subtitle input", () => {
     const payload = buildTaskPayload(
       defaultConfig,
       { ...draft, mode: "subtitle", workflowMode: "advanced" },
-      true,
     );
 
-    expect(payload.workflow_mode).toBe("basic");
+    expect(payload.workflow_mode).toBe("advanced");
   });
 
   it("renders the whole-film correction stage and advanced workflow precisely", () => {
@@ -74,8 +73,8 @@ describe("task workflow settings", () => {
     };
 
     expect(workflowModeLabel("advanced")).toBe("进阶两阶段");
-    expect(stageLabel("asr_reconciling")).toBe("整片 AI 校正");
-    expect(taskStageDetail(task, 50, 43)).toBe("50% · 整片 AI 校正");
-    expect(taskProgressCaption(task, 43)).toBe("整片 AI 校正 50%");
+    expect(stageLabel("asr_reconciling")).toBe("原文 AI 纠正");
+    expect(taskStageDetail(task, 50, 43)).toBe("50% · 原文 AI 纠正");
+    expect(taskProgressCaption(task, 43)).toBe("原文 AI 纠正 50%");
   });
 });

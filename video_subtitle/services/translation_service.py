@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import concurrent.futures
 import hashlib
 import json
@@ -767,15 +768,21 @@ class TranslationService:
                     )
                 )
             elif provider in {"openai_compatible", "openai-completions"}:
+                api_key_env = str(profile.get("api_key_env") or "").strip()
+                api_key = os.environ.get(api_key_env, "") if api_key_env else str(profile.get("api_key") or "")
                 clients.append(
                     OpenAICompatibleClient(
                         OpenAICompatibleConfig(
                             base_url=profile.get("base_url") or "",
-                            api_key=profile.get("api_key") or "",
+                            api_key=api_key,
                             model=model_id,
                             system_prompt=profile.get("system_prompt") or OpenAICompatibleConfig.system_prompt,
                             thinking=profile.get("thinking") or "",
                             reasoning_effort=profile.get("reasoning_effort") or "",
+                            auth_mode=profile.get("auth_mode") or "bearer",
+                            allow_insecure_http=bool(profile.get("allow_insecure_http", False)),
+                            timeout=float(profile.get("timeout") or 180),
+                            request_retries=int(profile.get("request_retries", 2)),
                         )
                     )
                 )
