@@ -32,6 +32,7 @@ class EchoTranslation:
 def test_reprocess_existing_json_never_changes_source_and_publishes_exact_video_srt(tmp_path: Path) -> None:
     config_path = tmp_path / "config.json"
     manager = ConfigManager(AppPaths(app_root=tmp_path, config_file=config_path))
+    manager.update({"translation": {"semantic_units": False}}) # legacy response contract
     manager.upsert_profile(
         "remote",
         {
@@ -142,6 +143,7 @@ def test_reprocess_rejects_source_json_output_collision_before_completion(tmp_pa
 
 def _postprocess_inputs(tmp_path: Path) -> tuple[ConfigManager, Path, Path]:
     manager = ConfigManager(AppPaths(app_root=tmp_path, config_file=tmp_path / "config.json"))
+    manager.update({"translation": {"semantic_units": False}}) # legacy response contract
     manager.upsert_profile(
         "remote",
         {

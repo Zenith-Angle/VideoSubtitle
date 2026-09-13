@@ -4,6 +4,7 @@ export type TaskStatus =
   | "queued"
   | "running"
   | "paused"
+  | "needs_attention"
   | "completed"
   | "failed"
   | "cancelled";
@@ -42,7 +43,26 @@ export interface TaskArtifact {
   download_url: string;
 }
 
+export interface AgentCue {
+  source: { id: number; start_ms: number; end_ms: number; text: string };
+  text: string;
+  issue: string;
+  state: string;
+}
+
 export interface TaskRecord {
+  agent?: {
+    schema?: string;
+    warning_count?: number;
+    requests_total?: number;
+    action: string;
+    total: number;
+    ready: number;
+    draft: number;
+    pending: number;
+    message: string;
+    events: { action: string; message: string }[];
+  };
   id: string;
   name?: string;
   input_path?: string;

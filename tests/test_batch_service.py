@@ -44,6 +44,26 @@ class FakeTaskRegistry:
         return True
 
 
+def test_batch_attention_continues_later_files_and_tracks_recovery(tmp_path):
+    class AttentionRegistry(FakeTaskRegistry):
+        def create(self, path, input_type, **kwargs):
+            task = super().create(path, input_type)
+            task.progress = SimpleNamespace(status=TaskStatus.NEEDS_ATTENTION if len(self.created) == 1 else TaskStatus.FINISHED)
+            return task
+    for name in ('a.srt', 'b.srt'):
+        (tmp_path / name).write_text('', encoding='utf-8')
+    tasks = AttentionRegistry()
+    registry = BatchRegistry(tasks)
+    batch = registry.create(tmp_path)
+    batch.thread.join(2)
+    assert batch.status == TaskStatus.NEEDS_ATTENTION
+    assert batch.completed == 1
+    assert len(tasks.created) == 2
+    tasks.get(batch.child_task_ids[0]).progress.status = TaskStatus.FINISHED
+    assert registry.get(batch.batch_id).status == TaskStatus.FINISHED
+    assert batch.completed == 2
+
+
 def test_batch_registry_scans_inputs_and_skips_videos_with_existing_subtitles(tmp_path) -> None:
     video_with_subtitle = tmp_path / "movie.mp4"
     existing_subtitle = tmp_path / "movie_JP.srt"

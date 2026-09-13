@@ -21,3 +21,11 @@ class ModelAssetError(ProviderError):
 
 class TranslationInterrupted(ProviderError):
     """任务被暂停或取消时由上层中断检查回调抛出。"""
+
+
+class AgentNeedsAttention(ProviderError):
+    """Recoverable stop: durable work exists and must not be marked failed."""
+
+    def __init__(self, summary: dict):
+        self.summary = summary
+        super().__init__(summary.get("message", "进度已保存，等待继续处理"))

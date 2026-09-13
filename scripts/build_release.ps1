@@ -103,8 +103,16 @@ try {
         }
     }
 
+    $releaseExe = Join-Path $projectRoot "release\VideoSubtitle.exe"
+    if (Test-Path -LiteralPath $releaseExe) {
+        $releaseHash = (Get-FileHash -LiteralPath $releaseExe -Algorithm SHA256).Hash.ToLowerInvariant()
+        $checksumPath = Join-Path $projectRoot "release\VideoSubtitle.exe.sha256"
+        "$releaseHash  VideoSubtitle.exe" | Set-Content -LiteralPath $checksumPath -Encoding ascii
+        Write-Host "VideoSubtitle.exe checksum updated"
+    }
+
     # 2. 检查模型
-    & $Python .\scripts\check_model_assets.py --model-dir .\models
+    & $Python .\scripts\check_model_assets.py --model-dir .\models --required sensevoice-optimized
     if ($LASTEXITCODE -ne 0) {
         throw "Model asset validation failed"
     }

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import inspect
+import json
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 
 from video_subtitle.api.deps import get_state
 from video_subtitle.api.schemas import CreateTaskRequest, TaskResponse
@@ -28,7 +30,7 @@ def _artifact_entries(task) -> list[dict]:
     """Expose safe artifact metadata while retaining legacy result paths."""
 
     result = getattr(task, "result", None)
-    candidates = (("original", _result_value(result, "original_srt")), ("translated", _result_value(result, "chinese_srt")))
+    candidates = (("original", _result_value(result, "original_srt") or getattr(task, "original_artifact", None)), ("translated", _result_value(result, "chinese_srt")))
     artifacts: list[dict] = []
     seen: set[str] = set()
     for kind, raw_path in candidates:
@@ -292,7 +294,7 @@ def delete_task(task_id: str) -> dict:
 
 @router.get("/tasks/{task_id}/artifacts/{kind}")
 def download_artifact(task_id: str, kind: str):
-    if kind not in {"original", "translated"}:
+    if kind not in {"original", "translated", "draft", "review"}:
         raise HTTPException(status_code=404, detail="工件不存在")
     state = get_state()
     task = state.tasks.get(task_id)
@@ -300,6 +302,11 @@ def download_artifact(task_id: str, kind: str):
         raise HTTPException(status_code=404, detail="任务不存在")
     key = "original_srt" if kind == "original" else "chinese_srt"
     raw_path = _result_value(getattr(task, "result", None), key)
+    if kind in {"draft", "review"}:
+        ledger = getattr(task, 'agent', {}).get('state_path')
+        raw_path = str(Path(ledger).parent / ('draft.srt' if kind == 'draft' else 'review.json')) if ledger else None
+    if kind == "original" and not raw_path:
+        raw_path = getattr(task, "original_artifact", None)
     if not raw_path:
         raise HTTPException(status_code=404, detail="工件不存在")
     path = Path(raw_path)
@@ -357,6 +364,76 @@ def resume_task(task_id: str) -> TaskResponse:
     if not task.resume():
         raise HTTPException(status_code=409, detail="任务已结束")
     return serialize_task(task)
+
+
+class AgentEditRequest(BaseModel):
+    cue_id: int = Field(gt=0)
+    text: str = Field(min_length=1, max_length=10000)
+
+
+def _agent_record(task_id):
+    task = get_state().tasks.get(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    raw_path = getattr(task, 'agent', {}).get('state_path')
+    if not raw_path or not Path(raw_path).is_file():
+        raise HTTPException(status_code=404, detail="任务尚未生成可恢复的字幕记录")
+    path = Path(raw_path)
+    try:
+        return task, path, json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        raise HTTPException(status_code=409, detail="字幕记录暂不可读取")
+
+
+@router.get('/tasks/{task_id}/agent/cues')
+def agent_cues(task_id: str, offset: int = 0, limit: int = 30):
+    task, _, record = _agent_record(task_id)
+    entries = [e for e in record['entries'] if e['state'] != 'ready' or e.get('issue')]
+    offset, limit = max(0, offset), min(100, max(1, limit))
+    return {'total': len(entries), 'offset': offset, 'entries': entries[offset:offset + limit]}
+
+
+@router.post('/tasks/{task_id}/agent/cues')
+def edit_agent_cue(task_id: str, request: AgentEditRequest):
+    from video_subtitle.services.subtitle_agent import quality_issue
+    from video_subtitle.utils.file_utils import atomic_write_text
+    from video_subtitle.services.artifact_service import FinalSubtitlePublisher, PublishError
+    from contextlib import ExitStack
+    task, path, record = _agent_record(task_id)
+    with task._state_lock, ExitStack() as stack:
+        try:
+            stack.enter_context(FinalSubtitlePublisher(lock_timeout=0)._target_lock(path.parent.parent / 'agent-work'))
+        except PublishError:
+            raise HTTPException(status_code=409, detail='同一素材正在被其他任务处理，请稍后修正')
+        if task.thread and task.thread.is_alive():
+            raise HTTPException(status_code=409, detail="请等待当前执行完成后修正，避免覆盖 Agent 的新结果")
+        semantic = record.get('schema', '').startswith('semantic-')
+        if task.progress.status.value != 'needs_attention' and not (semantic and task.progress.status.value == 'finished'):
+            raise HTTPException(status_code=409, detail="只有待处理任务可以修正")
+        record = json.loads(path.read_text(encoding='utf-8'))
+        text = request.text.strip()
+        issue = '' if semantic else quality_issue(text, record['target_language'], record.get('allowed_terms', []))
+        if not text or issue:
+            raise HTTPException(status_code=422, detail=issue or '译文不能为空')
+        entry = next((e for e in record['entries'] if e['source']['id'] == request.cue_id and (e['state'] != 'ready' or e.get('issue'))), None)
+        if not entry:
+            raise HTTPException(status_code=404, detail='待处理字幕不存在')
+        entry.update(text=text, state='draft', issue='人工修正，等待重新发布', provider='user', model='manual')
+        if semantic:
+            from video_subtitle.domain.enums import TaskStatus
+            entry.update(state='ready', issue='', reviewed=True)
+            task.progress.status = TaskStatus.NEEDS_ATTENTION
+        record['events'].append({'action': 'manual_edit', 'message': f'用户修正字幕 {request.cue_id}，待重新发布'})
+        record['events'] = record['events'][-40:]
+        summary = record['summary']
+        summary.update(draft=sum(e['state'] == 'draft' for e in record['entries']),
+            ready=sum(e['state'] == 'ready' for e in record['entries']),
+            warning_count=sum(bool(e.get('issue')) for e in record['entries']),
+            pending=sum(e['state'] == 'pending' for e in record['entries']),
+            message='人工修正已保存，点击继续处理重新生成发布字幕', events=record['events'][-12:])
+        atomic_write_text(path, json.dumps(record, ensure_ascii=False))
+        task.on_agent_update(summary)
+    return {'saved': True, 'cue_id': request.cue_id}
 
 
 @router.websocket("/ws/tasks/{task_id}")

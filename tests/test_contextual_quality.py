@@ -3,7 +3,17 @@ from pathlib import Path
 import pytest
 from video_subtitle.infra.completion_clients import CompletionResponse
 from video_subtitle.domain.models import SubtitleSegment
-from video_subtitle.services.advanced_pipeline_service import AdvancedPipelineService, document_from_segments
+from video_subtitle.services.advanced_pipeline_service import AdvancedPipelineService as CurrentPipeline, document_from_segments
+
+
+
+class LegacyPipeline(CurrentPipeline):
+    """Explicit compatibility coverage for the retired per-cue protocol."""
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.semantic_units = False
+
+AdvancedPipelineService = LegacyPipeline
 
 class Translator:
     def __init__(self): self.calls=[]
@@ -68,10 +78,10 @@ def test_review_failure_counts_consumed_draft_and_caches_split_parent(tmp_path):
     service = AdvancedPipelineService({'translation': {'quality_review': True}}, completion_client=client)
     source = document_from_segments([SubtitleSegment(i, i, i + .5, 'hello', 'en') for i in (1, 2)])
     first = service.translate(source, content_profile='general', checkpoint_dir=tmp_path)
-    assert first.completion_requests == client.calls == 6
+    assert first.completion_requests == client.calls == 4
     second = service.translate(source, content_profile='general', checkpoint_dir=tmp_path)
     assert second.completion_requests == 0
-    assert client.calls == 6
+    assert client.calls == 4
     assert first.document == second.document
 
 

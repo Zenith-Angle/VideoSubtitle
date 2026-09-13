@@ -11,6 +11,7 @@ from video_subtitle.domain.enums import InputType, TaskStage, TaskStatus
 from video_subtitle.domain.models import TaskResult
 from video_subtitle.services.task_service import ManagedTask, TaskRegistry, TaskService
 from video_subtitle.services.translation_service import TranslationInterrupted
+from video_subtitle.infra.errors import AgentNeedsAttention
 
 
 def test_managed_task_message_cursor_survives_history_trimming() -> None:
@@ -557,10 +558,10 @@ def test_basic_invalid_model_json_keeps_source_artifacts_only(config_manager, tm
 
     try:
         service.run_subtitle(source, "ja", None, DummyCallbacks())
-    except ValueError:
+    except AgentNeedsAttention:
         pass
     else:
-        raise AssertionError("非法模型 JSON 必须使任务失败")
+        raise AssertionError("非法模型 JSON 必须保存现场并等待修复")
 
     assert list((tmp_path / "字幕临时文件").rglob("failure_jp*.json"))
     assert list((tmp_path / "字幕临时文件").rglob("failure_jp*.srt"))

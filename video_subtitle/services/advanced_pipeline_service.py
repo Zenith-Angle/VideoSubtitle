@@ -220,6 +220,10 @@ class AdvancedPipelineService:
         quality = effective.get("translation", {}) or {}
         self.context_cues = int(quality.get("context_cues", 4))
         self.quality_review = bool(quality.get("quality_review", False))
+        self.semantic_units = bool(quality.get("semantic_units", True))
+        self.semantic_workers = max(1, min(4, int(quality.get("semantic_workers", 2))))
+        self.effective_config = effective
+        self.injected_client = completion_client is not None
         self.translation_instructions = str(quality.get("instructions") or "").strip()
         profiles = llm.get("profiles") if isinstance(llm.get("profiles"), Mapping) else {}
         active_profiles = [profiles.get(name) for name in configured_chain if isinstance(profiles.get(name), Mapping)]
@@ -266,13 +270,31 @@ class AdvancedPipelineService:
         checkpoint_dir: Path | None = None,
         recheck_audio=None,
         on_activity=None,
+        on_agent_update=None,
     ) -> AdvancedStageResult:
-        return self._translate_chunked(
-            source_document, content_profile=content_profile, glossary=glossary,
-            target_language=target_language, source_stage=source_stage,
-            check_interrupt=check_interrupt, on_chunk_complete=on_chunk_complete,
-            checkpoint_dir=checkpoint_dir, recheck_audio=recheck_audio, on_activity=on_activity,
-        )
+        from video_subtitle.services.subtitle_agent import SubtitleAgent
+        from video_subtitle.services.semantic_agent import SemanticSubtitleAgent
+        from video_subtitle.services.artifact_service import FinalSubtitlePublisher, PublishError
+        from video_subtitle.infra.errors import AgentNeedsAttention
+        from contextlib import nullcontext
+        # The OS releases this lease after a crash. Concurrent tasks must not replace
+        # each other's ledger snapshots, even when they run in different processes.
+        lease = FinalSubtitlePublisher(lock_timeout=0)._target_lock(Path(checkpoint_dir) / 'agent-work') if checkpoint_dir else nullcontext()
+        try:
+            with lease:
+                agent = SemanticSubtitleAgent(self) if self.semantic_units else SubtitleAgent(self)
+                return agent.run(
+                    source_document, content_profile=content_profile, glossary=glossary,
+                    target_language=target_language, source_stage=source_stage,
+                    check_interrupt=check_interrupt, on_chunk_complete=on_chunk_complete,
+                    checkpoint_dir=checkpoint_dir, recheck_audio=recheck_audio, on_activity=on_activity,
+                    on_agent_update=on_agent_update,
+                )
+        except PublishError as exc:
+            raise AgentNeedsAttention({'action': 'waiting_other_task',
+                'message': '同一素材正在由另一个任务处理；进度不会覆盖，请稍后继续',
+                'total': len(source_document.get('cues', [])), 'ready': 0, 'draft': 0,
+                'pending': len(source_document.get('cues', [])), 'events': []}) from exc
 
     def _request_chars(self, system_prompt: str, prompt: str) -> int:
         return len(system_prompt) + len(prompt) + self.profile_prompt_reserve

@@ -17,12 +17,14 @@ class TaskStage(StrEnum):
     FAILED = "failed"
     CANCELLED = "cancelled"
     PAUSED = "paused"
+    NEEDS_ATTENTION = "needs_attention"
 
 
 class TaskStatus(StrEnum):
     PENDING = "pending"
     RUNNING = "running"
     PAUSED = "paused"
+    NEEDS_ATTENTION = "needs_attention"
     FINISHED = "finished"
     FAILED = "failed"
     CANCELLED = "cancelled"

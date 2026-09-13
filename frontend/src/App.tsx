@@ -296,6 +296,7 @@ export function App() {
                 tasks={tasks}
                 onPause={actions.pauseTask}
                 onResume={actions.resumeTask}
+                backendUrl={config.backend_url}
                 onCancel={actions.cancelTask}
                 onDelete={actions.deleteTask}
                 onDownload={actions.downloadArtifact}

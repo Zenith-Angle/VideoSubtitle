@@ -5,11 +5,22 @@ import pytest
 from video_subtitle.config.workflows import workflow_config_patch
 from video_subtitle.domain.models import SubtitleSegment
 from video_subtitle.infra.completion_clients import CompletionResponse, CompletionValidationError
-from video_subtitle.services.advanced_pipeline_service import AdvancedPipelineService, document_from_segments
+from video_subtitle.services.advanced_pipeline_service import AdvancedPipelineService as CurrentPipeline, document_from_segments
 from video_subtitle.services.task_service import TaskService, _TaskConfigView
 from video_subtitle.services.task_service import ManagedTask, TaskRegistry
 from video_subtitle.domain.enums import InputType, TaskStatus
+from video_subtitle.infra.errors import AgentNeedsAttention
 
+
+
+
+class LegacyPipeline(CurrentPipeline):
+    """Explicit compatibility coverage for the retired per-cue protocol."""
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.semantic_units = False
+
+AdvancedPipelineService = LegacyPipeline
 
 class EchoCompletion:
     def __init__(self, mutate=None):
@@ -40,7 +51,7 @@ def test_correction_consumes_one_document_and_chunks_with_stable_timing():
 def test_default_translation_rejects_dropped_cues():
     service = AdvancedPipelineService({}, completion_client=EchoCompletion(lambda cues: cues[:-1]))
     source = document_from_segments([SubtitleSegment(1, 0, 1, 'hello', 'en')])
-    with pytest.raises(CompletionValidationError):
+    with pytest.raises(AgentNeedsAttention):
         service.translate(source, content_profile='general')
 
 

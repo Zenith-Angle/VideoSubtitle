@@ -20,7 +20,8 @@ def test_health_config_and_models(app) -> None:
     health = client.get("/api/health").json()
     assert health["status"] == "online"
     assert health["legacy_status"] == "ok"
-    assert health["version"] == "0.2.2"
+    from video_subtitle import __version__
+    assert health["version"] == __version__
     cfg = client.get("/api/config").json()
     assert cfg["asr"]["preset"] == "large-v3"
     assert cfg["asr"]["engine"] == "faster-whisper"

@@ -11,6 +11,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useState } from "react";
+import { AgentProgress } from './AgentProgress';
 import type { TaskRecord } from "../api/types";
 import { clampProgress, stageLabel, statusLabel } from "../ui/taskHelpers";
 
@@ -21,8 +22,10 @@ export function TaskList({
   onCancel,
   onDelete,
   onDownload,
+  backendUrl,
 }: {
   tasks: TaskRecord[];
+  backendUrl?: string;
   onPause: (id: string) => Promise<void>;
   onResume: (id: string) => Promise<void>;
   onCancel: (id: string) => Promise<void>;
@@ -62,6 +65,7 @@ export function TaskList({
             ["all", "全部任务"],
             ["active", "处理中"],
             ["completed", "已完成"],
+            ["needs_attention", "待处理"],
             ["failed", "失败"],
           ].map(([id, label]) => (
             <button
@@ -134,6 +138,7 @@ export function TaskList({
                   <div className="result-step">
                     <span>
                       {task.error ||
+                        task.agent?.message ||
                         task.stage_detail ||
                         task.message ||
                         stageLabel(task.stage)}
@@ -163,6 +168,7 @@ export function TaskList({
                   {task.warnings?.length ? (
                     <p className="notice warning">{task.warnings.join("；")}</p>
                   ) : null}
+                  <AgentProgress task={task} backendUrl={backendUrl} />
                 </div>
                 <div className="result-footer">
                   <span>
@@ -203,7 +209,7 @@ export function TaskList({
                         暂停
                       </button>
                     ) : null}
-                    {task.status === "paused" ? (
+                    {["paused", "needs_attention", "failed", "cancelled"].includes(task.status) ? (
                       <button
                         disabled={Boolean(pending)}
                         onClick={() =>
@@ -211,7 +217,7 @@ export function TaskList({
                         }
                       >
                         <Play size={16} />
-                        继续
+                        {task.status === 'paused' ? '继续' : '继续处理'}
                       </button>
                     ) : null}
                     {active ? (

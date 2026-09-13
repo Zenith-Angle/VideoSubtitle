@@ -30,7 +30,7 @@ from video_subtitle.services.advanced_pipeline_service import (
 from video_subtitle.services.asr_service import ASRService
 from video_subtitle.services.audio_service import AudioService
 from video_subtitle.services.subtitle_service import SubtitleService
-from video_subtitle.infra.errors import TranslationInterrupted
+from video_subtitle.infra.errors import TranslationInterrupted, AgentNeedsAttention
 from video_subtitle.services.artifact_service import (
     FinalSubtitlePublisher,
     OutputLayout,
@@ -117,6 +117,11 @@ class ManagedTask(TaskCallbacks):
     content_profile: str = "general"
     config_snapshot: dict[str, Any] = field(default_factory=dict)
     upload_id: str | None = None
+    agent: dict[str, Any] = field(default_factory=dict)
+    original_artifact: str | None = None
+    request_options: dict[str, Any] = field(default_factory=dict)
+    _runner: Any = field(default=None, repr=False, compare=False)
+    _persist: Any = field(default=None, repr=False, compare=False)
     _state_lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
     _pause_announced: bool = field(default=False, repr=False, compare=False)
     _max_messages: int = field(default=1000, repr=False, compare=False)
@@ -216,7 +221,15 @@ class ManagedTask(TaskCallbacks):
                 "selected_translation_model": result.get("selected_translation_model") if result else None,
                 "upload_id": self.upload_id,
                 "result": result,
+                "agent": copy.deepcopy(self.agent),
             }
+
+    def on_agent_update(self, summary: dict) -> None:
+        with self._state_lock:
+            self.agent = copy.deepcopy(summary)
+        self._append_message({"type": "agent", "data": summary})
+        if self._persist:
+            self._persist(self)
 
     def on_stage(self, stage: TaskStage, detail: str = "") -> None:
         self.wait_if_paused()
@@ -285,6 +298,16 @@ class ManagedTask(TaskCallbacks):
 
     def resume(self) -> bool:
         with self._state_lock:
+            if self.progress.status in {TaskStatus.NEEDS_ATTENTION, TaskStatus.FAILED, TaskStatus.CANCELLED} and self._runner:
+                if self.thread and self.thread.is_alive():
+                    return False
+                self.cancel_event.clear()
+                self.pause_event.clear()
+                self.error = None
+                self.progress.status = TaskStatus.RUNNING
+                self.thread = threading.Thread(target=self._runner, name=f"task-{self.task_id}", daemon=True)
+                self.thread.start()
+                return True
             if self.progress.status in {TaskStatus.FINISHED, TaskStatus.FAILED, TaskStatus.CANCELLED}:
                 return False
             self.pause_event.clear()
@@ -301,6 +324,10 @@ class ManagedTask(TaskCallbacks):
                 return False
             self.cancel_event.set()
             self.pause_event.clear()
+            if not self.thread or not self.thread.is_alive():
+                self._set_status(TaskStatus.CANCELLED, TaskStage.CANCELLED)
+                if self._persist:
+                    self._persist(self)
             return True
 
 
@@ -516,8 +543,7 @@ class TaskService:
             if self.json_pipeline is None:
                 raise RuntimeError("字幕 JSON 翻译管线未初始化")
             self.json_pipeline.ensure_available()
-        callbacks.on_stage(TaskStage.EXTRACTING_AUDIO, "正在准备音频")
-        audio_path = self._prepare_audio(media_path, input_type, callbacks)
+        audio_path = None
         try:
             self._pause_gate(callbacks)
             callbacks.on_stage(TaskStage.TRANSCRIBING, "正在识别对白")
@@ -545,6 +571,9 @@ class TaskService:
                 except (OSError, ValueError, KeyError, TypeError):
                     logger.warning("ASR checkpoint failed validation; recognizing the full source again")
             if segments is None:
+                callbacks.on_stage(TaskStage.EXTRACTING_AUDIO, "正在准备音频")
+                audio_path = self._prepare_audio(media_path, input_type, callbacks)
+                callbacks.on_stage(TaskStage.TRANSCRIBING, "正在识别对白")
                 segments = self.asr.transcribe(audio_path, report_asr_progress,
                                                asr_config_override=self.asr_config_override)
                 self._pause_gate(callbacks)
@@ -581,7 +610,7 @@ class TaskService:
             return result
         finally:
             self.asr.release_all()
-            if not self._translation_config.get().get("paths", {}).get("keep_temp_audio") and audio_path.exists():
+            if audio_path and not self._translation_config.get().get("paths", {}).get("keep_temp_audio") and audio_path.exists():
                 audio_path.unlink(missing_ok=True)
 
     def run_subtitle(
@@ -668,6 +697,8 @@ class TaskService:
     ) -> TaskResult:
         selected_asr_model = self._selected_asr_model() if input_type in {"video", "audio"} else None
         source_document = document_from_segments(segments)
+        if isinstance(callbacks, ManagedTask):
+            callbacks.original_artifact = str(original_path)
         original_json_path = self._write_text_artifact(
             original_path.with_suffix(".json"),
             document_json(source_document),
@@ -731,6 +762,7 @@ class TaskService:
             source_stage="source",
             checkpoint_dir=self._layout_for(source_path, callbacks).publish_dir.parent / "translation-cache",
             on_activity=lambda text: callbacks.on_stage(TaskStage.TRANSLATING, text),
+            on_agent_update=getattr(callbacks, "on_agent_update", None),
             recheck_audio=(lambda cues: self._recheck_audio(audio_path, cues, source_lang, callbacks)) if audio_path else None,
             check_interrupt=lambda: self._pause_gate(callbacks),
             on_chunk_complete=lambda done, total: callbacks.on_progress(
@@ -777,6 +809,7 @@ class TaskService:
             "audio_recheck_count": getattr(self.json_pipeline, "audio_recheck_count", 0),
             "usage_tokens": dict(getattr(getattr(self.json_pipeline, "completion_client", None), "usage_totals", {})),
         }
+        pipeline_summary["agent"] = getattr(self.json_pipeline, "agent_summary", {})
         pipeline_summary["completion_requests"] = translated.completion_requests
         pipeline_summary["provider_attempts"] = translated.provider_attempts
         pipeline_summary["translation"] = {
@@ -822,6 +855,49 @@ class TaskRegistry:
         self.upload_store = upload_store
         self._tasks: dict[str, ManagedTask] = {}
         self._lock = threading.Lock()
+        self._store = config.cache_dir() / "agent-tasks"
+        self._store.mkdir(parents=True, exist_ok=True)
+        self._restore()
+
+    def _save(self, task: ManagedTask) -> None:
+        # Task options contain selectors and source paths, never provider credentials.
+        with task._state_lock:
+            record = {"task_id": task.task_id, "file_path": str(task.file_path),
+                "input_type": task.input_type.value, "options": task.request_options,
+                "snapshot": task.snapshot(), "original_artifact": task.original_artifact}
+            atomic_write_text(self._store / f"{task.task_id}.json", json.dumps(record, ensure_ascii=False))
+
+    def _restore(self) -> None:
+        for path in self._store.glob('*.json'):
+            try:
+                record = json.loads(path.read_text(encoding='utf-8'))
+                task_id = record['task_id']
+                if not task_id.isalnum() or path.stem != task_id:
+                    continue
+                task = self.create(Path(record['file_path']), InputType(record['input_type']),
+                    **record['options'], _task_id=task_id, _start=False)
+                snapshot = record['snapshot']
+                task.created_at = snapshot.get('created_at') or task.created_at
+                task.agent = snapshot.get('agent') or {}
+                task.original_artifact = record.get('original_artifact')
+                result = snapshot.get('result')
+                if result and result.get('chinese_srt'):
+                    task.result = TaskResult(**{**result,
+                        'original_srt': Path(result['original_srt']) if result.get('original_srt') else None,
+                        'chinese_srt': Path(result['chinese_srt'])})
+                status = snapshot.get('status')
+                if status == 'completed' and task.result:
+                    task._set_status(TaskStatus.FINISHED, TaskStage.FINISHED)
+                elif status == 'cancelled':
+                    task._set_status(TaskStatus.CANCELLED, TaskStage.CANCELLED)
+                else:
+                    task._set_status(TaskStatus.NEEDS_ATTENTION, TaskStage.NEEDS_ATTENTION)
+                task.progress.overall_progress = snapshot.get('overall_progress') or 0
+                task.progress.total_segments = snapshot.get('total_segments') or 0
+                task.progress.translated_count = snapshot.get('translated_count') or 0
+                task.progress.detail = '应用重启，已恢复进度；点击继续处理' if status in {'running', 'paused', 'queued'} else (snapshot.get('stage_detail') or '')
+            except (OSError, ValueError, KeyError, TypeError):
+                logger.warning('Could not restore task record %s; original record retained', path.name)
 
     def create(
         self,
@@ -839,6 +915,8 @@ class TaskRegistry:
         upload_id: str | None = None,
         workflow_mode: str | None = None,
         content_profile: str = "general",
+        _task_id: str | None = None,
+        _start: bool = True,
     ) -> ManagedTask:
         current_config = self.config.get()
         if glossary is None:
@@ -863,13 +941,13 @@ class TaskRegistry:
                 or (configured_chain[0] if configured_chain else configured_primary)
                 or DEEPSEEK_PROFILE_ID
             )
-            if effective_primary not in profiles:
+            if effective_primary not in profiles and _start:
                 raise ValueError(f"翻译 Profile 不存在: {effective_primary}")
-            primary_profile = profiles[effective_primary]
+            primary_profile = profiles.get(effective_primary, {})
             primary_provider = str(
                 primary_profile.get("provider") or primary_profile.get("api") or ""
             ).lower()
-            if primary_provider not in REMOTE_PROVIDERS:
+            if primary_provider not in REMOTE_PROVIDERS and _start:
                 raise ValueError(f"当前统一 JSON 翻译链路不支持 Profile: {effective_primary}")
             requested_fallback = (
                 list(fallback_chain)
@@ -881,11 +959,11 @@ class TaskRegistry:
                 raise ValueError("翻译链路不能包含重复 Profile")
             effective_fallback: list[str] = []
             for profile_id in requested_ids:
-                if profile_id not in profiles:
+                if profile_id not in profiles and _start:
                     raise ValueError(f"Fallback Profile 不存在: {profile_id}")
-                profile = profiles[profile_id]
+                profile = profiles.get(profile_id, {})
                 provider = str(profile.get("provider") or profile.get("api") or "").lower()
-                if provider not in REMOTE_PROVIDERS:
+                if provider not in REMOTE_PROVIDERS and _start:
                     raise ValueError(f"当前统一 JSON 翻译链路不支持 Profile: {profile_id}")
                 effective_fallback.append(profile_id)
         task_config_patch = workflow_config_patch(effective_mode)
@@ -904,7 +982,7 @@ class TaskRegistry:
         if upload_id is not None:
             task_config_patch["upload_id"] = upload_id
         task = ManagedTask(
-            uuid.uuid4().hex,
+            _task_id or uuid.uuid4().hex,
             file_path,
             input_type,
             output_dir=effective_output_dir,
@@ -927,7 +1005,13 @@ class TaskRegistry:
             if asr_patch:
                 task_config_patch["asr"] = asr_patch
         task.config_snapshot = copy.deepcopy(task_config_patch)
-        service = TaskService(self.config, task_config_patch)
+        task.request_options = {"source_lang": source_lang, "glossary": glossary,
+            "asr_preset": asr_preset, "asr_engine": asr_engine, "asr_model": asr_model,
+            "output_dir": str(effective_output_dir) if effective_output_dir else None,
+            "target_language": target_language, "translation_profile": effective_primary,
+            "fallback_chain": effective_fallback, "upload_id": upload_id,
+            "workflow_mode": effective_mode, "content_profile": effective_content_profile}
+        task._persist = self._save
         logger.info(
             "创建任务 %s：type=%s path=%s workflow=%s asr_preset=%s",
             task.task_id,
@@ -942,6 +1026,7 @@ class TaskRegistry:
                 self.upload_store.touch(upload_id, "running", task_id=task.task_id)
             while True:
                 try:
+                    service = TaskService(self.config, task_config_patch)
                     task.wait_if_paused()
                     if input_type == InputType.VIDEO:
                         task.result = service.run_video(file_path, glossary, task)
@@ -973,6 +1058,14 @@ class TaskRegistry:
                         task.result.chinese_srt,
                         task.result.elapsed,
                     )
+                    self._save(task)
+                    return
+                except AgentNeedsAttention as exc:
+                    task.on_agent_update(exc.summary)
+                    task._set_status(TaskStatus.NEEDS_ATTENTION, TaskStage.NEEDS_ATTENTION)
+                    task.progress.detail = str(exc)
+                    task._append_message({"type": "needs_attention", "data": exc.summary})
+                    self._save(task)
                     return
                 except TranslationInterrupted:
                     if task.should_stop():
@@ -981,6 +1074,7 @@ class TaskRegistry:
                         logger.info("任务 %s 已取消", task.task_id)
                         if upload_id and self.upload_store:
                             self.upload_store.touch(upload_id, "cancelled", task_id=task.task_id)
+                        self._save(task)
                         return
                     # A pause is a cooperative gate. If an older translation provider
                     # still raises for pause, wait and retry the same worker thread.
@@ -996,16 +1090,20 @@ class TaskRegistry:
                         task.on_error(str(exc))
                         if upload_id and self.upload_store:
                             self.upload_store.touch(upload_id, "failed", task_id=task.task_id)
+                    self._save(task)
                     return
 
         task.thread = threading.Thread(target=runner, name=f"task-{task.task_id}", daemon=True)
+        task._runner = runner
         with self._lock:
             self._tasks[task.task_id] = task
-        if upload_id and self.upload_store and not self.upload_store.claim(upload_id, task.task_id):
+        if _start and upload_id and self.upload_store and not self.upload_store.claim(upload_id, task.task_id):
             with self._lock:
                 self._tasks.pop(task.task_id, None)
             raise RuntimeError("上传已被其他任务占用")
-        task.thread.start()
+        if _start:
+            self._save(task)
+            task.thread.start()
         return task
 
     def get(self, task_id: str) -> ManagedTask | None:
@@ -1030,5 +1128,6 @@ class TaskRegistry:
         with self._lock:
             if self._tasks.get(task_id) is task:
                 del self._tasks[task_id]
+                (self._store / f"{task_id}.json").unlink(missing_ok=True)
                 return True
         return False

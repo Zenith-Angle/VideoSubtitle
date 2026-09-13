@@ -255,7 +255,7 @@ export const api = {
       body: JSON.stringify(payload),
     }, backendUrl);
   },
-  async downloadArtifact(taskId: string, kind: "original" | "translated", backendUrl?: string) {
+  async downloadArtifact(taskId: string, kind: "original" | "translated" | "draft" | "review", backendUrl?: string) {
     const response = await authorizedFetch(
       `/api/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(kind)}`,
       undefined,
@@ -274,6 +274,12 @@ export const api = {
   },
   resumeTask(taskId: string, backendUrl?: string) {
     return request<TaskRecord>(`/api/tasks/${encodeURIComponent(taskId)}/resume`, { method: "POST" }, backendUrl);
+  },
+  agentCues(taskId: string, offset = 0, backendUrl?: string) {
+    return request<{total: number; entries: import('./types').AgentCue[]}>(`/api/tasks/${encodeURIComponent(taskId)}/agent/cues?offset=${offset}`, undefined, backendUrl);
+  },
+  editAgentCue(taskId: string, cueId: number, text: string, backendUrl?: string) {
+    return request(`/api/tasks/${encodeURIComponent(taskId)}/agent/cues`, { method: 'POST', body: JSON.stringify({cue_id: cueId, text}) }, backendUrl);
   },
   cancelTask(taskId: string, backendUrl?: string) {
     return request<TaskRecord>(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, { method: "POST" }, backendUrl);

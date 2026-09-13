@@ -76,6 +76,7 @@ def _join_sensevoice_words(words: list[str]) -> str:
 def _split_words_by_time(words: list[str], timestamps: list[Any], base_start: float = 0.0) -> list[AsrSegment]:
     pieces: list[AsrSegment] = []
     current_words: list[str] = []
+    current_timing: list[dict[str, Any]] = []
     current_start: float | None = None
     current_end: float | None = None
     for word, timestamp in zip(words, timestamps):
@@ -86,6 +87,7 @@ def _split_words_by_time(words: list[str], timestamps: list[Any], base_start: fl
         if current_start is None:
             current_start = start
         current_words.append(word)
+        current_timing.append({'word': word, 'start': start, 'end': end})
         current_end = end
         joined = _join_sensevoice_words(current_words)
         duration = (current_end or start) - current_start
@@ -96,9 +98,11 @@ def _split_words_by_time(words: list[str], timestamps: list[Any], base_start: fl
                     start=current_start,
                     end=max(current_end or current_start + 0.05, current_start + 0.05),
                     text=joined,
+                    words=list(current_timing),
                 )
             )
             current_words = []
+            current_timing = []
             current_start = None
             current_end = None
     if current_words and current_start is not None:
@@ -108,6 +112,7 @@ def _split_words_by_time(words: list[str], timestamps: list[Any], base_start: fl
                 start=current_start,
                 end=max(current_end or current_start + 0.05, current_start + 0.05),
                 text=joined,
+                words=list(current_timing),
             )
         )
     return pieces

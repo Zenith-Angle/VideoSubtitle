@@ -44,6 +44,7 @@ export function statusLabel(status?: string) {
     queued: "排队中",
     running: "运行中",
     paused: "已暂停",
+    needs_attention: "进度已保存",
     completed: "已完成",
     failed: "失败",
     cancelled: "已取消",

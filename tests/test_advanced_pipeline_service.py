@@ -9,13 +9,24 @@ from video_subtitle.infra.completion_clients import CompletionResponse
 from video_subtitle.infra.completion_clients import CompletionValidationError
 from video_subtitle.infra.errors import TranslationInterrupted
 from video_subtitle.infra.errors import ProviderUnavailableError
+from video_subtitle.infra.errors import AgentNeedsAttention
 from video_subtitle.services.advanced_pipeline_service import (
     AdvancedPipelineConfig,
-    AdvancedPipelineService,
+    AdvancedPipelineService as CurrentPipeline,
     document_from_segments,
     parse_document_text,
 )
 
+
+
+
+class LegacyPipeline(CurrentPipeline):
+    """Explicit compatibility coverage for the retired per-cue protocol."""
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.semantic_units = False
+
+AdvancedPipelineService = LegacyPipeline
 
 class CompletionSequence:
     name = "fake-deepseek"
@@ -262,7 +273,7 @@ def test_chunked_translation_rejects_manifest_changes_before_local_renumbering(m
         [SubtitleSegment(index, index, index + 0.8, f"原文 {index}", "ja") for index in range(1, 3)]
     )
 
-    with pytest.raises(CompletionValidationError):
+    with pytest.raises(AgentNeedsAttention):
         service.translate(source, content_profile="jav", source_stage="basic")
 
 
@@ -300,7 +311,7 @@ def test_single_cue_over_character_limit_fails_before_completion_after_context_i
     service = AdvancedPipelineService(_profile_config(max_cues=1, max_chars=4_096), None, completion)
     source = document_from_segments([SubtitleSegment(1, 0, 1, "原文" * 3_000, "ja")])
 
-    with pytest.raises(ProviderUnavailableError, match="第 1 条字幕"):
+    with pytest.raises(AgentNeedsAttention, match="等待继续"):
         service.translate(source, content_profile="jav", source_stage="basic")
 
     assert completion.calls == []
@@ -341,7 +352,7 @@ def test_failed_later_chunk_does_not_discard_saved_translation(tmp_path):
     source = document_from_segments([SubtitleSegment(i, i, i + .8, "hello", "en") for i in range(1, 5)])
     client = Recover()
     service = AdvancedPipelineService(_profile_config(), None, client)
-    with pytest.raises(ProviderUnavailableError, match="503"):
+    with pytest.raises(AgentNeedsAttention, match="进度已保存"):
         service.translate(source, content_profile="general", checkpoint_dir=tmp_path)
     assert len(client.calls) == 1
     client.fail = False

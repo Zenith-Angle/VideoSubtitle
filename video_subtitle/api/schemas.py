@@ -82,6 +82,7 @@ class TaskResponse(BaseModel):
     created_at: float | None = None
     warnings: list[str] = Field(default_factory=list)
     processing_summary: dict[str, Any] = Field(default_factory=dict)
+    agent: dict[str, Any] = Field(default_factory=dict)
     artifacts: list[dict[str, Any]] = Field(default_factory=list)
     selected_asr_model: str | None = None
     selected_translation_model: str | None = None

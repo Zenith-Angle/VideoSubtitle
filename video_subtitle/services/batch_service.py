@@ -171,11 +171,16 @@ class BatchRegistry:
                     if child_status == TaskStatus.CANCELLED:
                         self._set_cancelled(batch)
                         return
+                    if child_status == TaskStatus.NEEDS_ATTENTION:
+                        # A recoverable child does not block later files or count as success.
+                        continue
                     with batch._lock:
                         batch.completed += 1
                 with batch._lock:
                     if batch.status not in {TaskStatus.CANCELLED, TaskStatus.FAILED}:
-                        batch.status = TaskStatus.FINISHED
+                        batch.status = TaskStatus.FINISHED if batch.completed == batch.total else TaskStatus.NEEDS_ATTENTION
+                        if batch.status == TaskStatus.NEEDS_ATTENTION:
+                            batch.error = f'{batch.completed}/{batch.total} 个文件完成，其余进度已保存，可在各文件任务中继续处理'
             except Exception as exc:
                 self._set_failed(batch, str(exc))
 
@@ -234,11 +239,28 @@ class BatchRegistry:
 
     def get(self, batch_id: str) -> BatchTask | None:
         with self._lock:
-            return self._batches.get(batch_id)
+            batch = self._batches.get(batch_id)
+            if batch:
+                self._refresh_recovered(batch)
+            return batch
 
     def list(self) -> list[BatchTask]:
         with self._lock:
+            for batch in self._batches.values():
+                self._refresh_recovered(batch)
             return list(self._batches.values())
+
+    def _refresh_recovered(self, batch: BatchTask) -> None:
+        if batch.status != TaskStatus.NEEDS_ATTENTION:
+            return
+        with batch._lock:
+            batch.completed = sum(getattr(getattr(self.tasks.get(task_id), 'progress', None), 'status', None) == TaskStatus.FINISHED
+                for task_id in batch.child_task_ids)
+            if batch.completed == batch.total:
+                batch.status = TaskStatus.FINISHED
+                batch.error = None
+            else:
+                batch.error = f'{batch.completed}/{batch.total} 个文件完成，其余进度已保存，可在各文件任务中继续处理'
 
     def pause(self, batch_id: str) -> bool:
         batch = self.get(batch_id)
