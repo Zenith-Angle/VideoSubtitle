@@ -1,7 +1,6 @@
 import {
   ArrowUpRight,
   AudioLines,
-  Check,
   ChevronRight,
   CircleHelp,
   FolderClock,
@@ -20,9 +19,9 @@ import { useBackend } from "./hooks/useBackend";
 import { ConfigPanel } from "./components/ConfigPanel";
 import { LogPanel } from "./components/LogPanel";
 import { ModelPanel } from "./components/ModelPanel";
-import { TaskCreator } from "./components/TaskCreator";
 import { TaskList } from "./components/TaskList";
 import { TranslationServiceManager } from "./components/TranslationServiceManager";
+import { TranslationWorkspace } from "./components/TranslationWorkspace";
 import { WindowTitleBar } from "./components/WindowTitleBar";
 import type { DraftTask } from "./ui/taskHelpers";
 
@@ -73,6 +72,7 @@ export function App() {
     actions,
   } = useBackend();
   const [page, setActivePage] = useState<Page>("workspace");
+  const [selectedTaskId, setSelectedTaskId] = useState<string>();
   const [settingsDirty, setSettingsDirty] = useState(false);
   function setPage(next: Page) {
     if (next === page) return;
@@ -99,6 +99,8 @@ export function App() {
     ["running", "queued", "paused"].includes(t.status),
   ).length;
   const completed = tasks.filter((t) => t.status === "completed").length;
+  const attention = tasks.filter((t) => t.status === "needs_attention").length;
+  const selectedTask = tasks.find((task) => task.id === selectedTaskId);
   const primary = config.llm_profiles.find(
     (s) => s.id === config.translation.primary_profile,
   );
@@ -205,16 +207,12 @@ export function App() {
         <div className="page-content">
           <div className="page-heading">
             <div>
-              <div className="overline">
-                {page === "workspace" ? "FROM VOICE TO MEANING" : active.label}
-              </div>
               <h1>{active.title}</h1>
               <p>{active.description}</p>
             </div>
-            <span className="subtle-badge">
-              <AudioLines size={15} />
-              单音轨翻译
-            </span>
+            <div className="heading-stats">
+              <span><b>{running}</b> 处理中</span><span><b>{attention}</b> 待审校</span><span><b>{completed}</b> 已完成</span>
+            </div>
           </div>
           {error || localError ? (
             <div className="notice error" role="alert">
@@ -232,24 +230,19 @@ export function App() {
           ) : null}
           {page === "workspace" ? (
             <>
-              <div className="workflow-strip">
-                {["导入素材", "识别对白", "翻译与审校", "字幕导出"].map(
-                  (step, i) => (
-                    <div key={step}>
-                      <span>{String(i + 1).padStart(2, "0")}</span>
-                      {step}
-                      {i < 3 ? <ChevronRight size={15} /> : <Check size={16} />}
-                    </div>
-                  ),
-                )}
-              </div>
-              <TaskCreator
+              <TranslationWorkspace
                 config={config}
                 draft={draft}
                 setDraft={setDraft}
-                onCreate={async (payload) => {
-                  await actions.createTask(payload);
-                  setPage("tasks");
+                task={selectedTask}
+                backendUrl={config.backend_url}
+                actions={{
+                  createTask: async (payload) => {
+                    await actions.createTask(payload);
+                    setPage("tasks");
+                  },
+                  pauseTask: actions.pauseTask,
+                  resumeTask: actions.resumeTask,
                 }}
               />
               <div className="workspace-footnotes">
@@ -300,6 +293,10 @@ export function App() {
                 onCancel={actions.cancelTask}
                 onDelete={actions.deleteTask}
                 onDownload={actions.downloadArtifact}
+                onOpen={(task) => {
+                  setSelectedTaskId(task.id);
+                  setPage("workspace");
+                }}
               />
               <details className="diagnostics">
                 <summary>

@@ -145,7 +145,6 @@ export function TaskCreator({
     <section className="import-card">
       <div className="card-heading">
         <div>
-          <span className="overline">01 / INPUT</span>
           <h2>从一份素材开始</h2>
         </div>
         <div className="segmented" aria-label="导入范围">
@@ -224,7 +223,6 @@ export function TaskCreator({
       <div className="import-settings">
         <div className="card-heading">
           <div>
-            <span className="overline">02 / PROCESS</span>
             <h2>本次处理</h2>
           </div>
           <span className="subtle-badge">

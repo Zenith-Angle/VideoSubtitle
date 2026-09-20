@@ -22,6 +22,7 @@ export function TaskList({
   onCancel,
   onDelete,
   onDownload,
+  onOpen,
   backendUrl,
 }: {
   tasks: TaskRecord[];
@@ -31,6 +32,7 @@ export function TaskList({
   onCancel: (id: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onDownload: (id: string, kind: "original" | "translated") => Promise<void>;
+  onOpen?: (task: TaskRecord) => void;
 }) {
   const [filter, setFilter] = useState("all");
   const [query, setQuery] = useState("");
@@ -180,6 +182,11 @@ export function TaskList({
                         : "原始文件未更改"}
                   </span>
                   <div className="row-actions">
+                    {onOpen ? (
+                      <button className="button-secondary" onClick={() => onOpen(task)}>
+                        打开工作区
+                      </button>
+                    ) : null}
                     {task.artifacts?.map((a) => (
                       <button
                         className={
