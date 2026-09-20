@@ -121,6 +121,8 @@ def test_openai_completion_returns_raw_text_and_redacts_http_error() -> None:
     with pytest.raises(ProviderUnavailableError) as exc:
         client.complete("hello")
     assert "sk-test" not in str(exc.value)
+    assert client.last_transport_attempts == 3
+    assert client.last_transport_status == 500
 
 
 def test_fallback_completion_uses_next_provider() -> None:

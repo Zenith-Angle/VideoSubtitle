@@ -58,6 +58,39 @@ def _merge_config(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]
     return base
 
 
+def _quality_first_asr_selection(
+    config: dict[str, Any],
+    *,
+    input_type: InputType,
+    content_profile: str,
+    source_lang: str | None,
+    asr_preset: str | None,
+    asr_engine: str | None,
+    asr_model: str | None,
+) -> tuple[dict[str, str] | None, str | None]:
+    """Choose a safer legacy default without overriding an explicit task choice."""
+
+    if input_type not in {InputType.VIDEO, InputType.AUDIO} or content_profile != "jav":
+        return None, None
+    if asr_preset or asr_engine or asr_model:
+        return None, None
+    normalized_language = (source_lang or "auto").strip().lower().replace("_", "-")
+    if normalized_language not in {"", "auto", "ja", "ja-jp"}:
+        return None, None
+    asr = config.get("asr") if isinstance(config.get("asr"), dict) else {}
+    configured = resolve_asr_preset(
+        asr.get("preset") or asr.get("asr_preset"),
+        engine=asr.get("engine"),
+        model=asr.get("model"),
+    )
+    if configured.name != "sensevoice-optimized":
+        return None, None
+    return (
+        asr_config_for_preset("large-v3"),
+        "JAV 日语任务未指定 ASR，已从旧版 SenseVoice 默认切换到 Whisper Large V3",
+    )
+
+
 class _TaskConfigView:
     """Read-only config facade applying one task's immutable effective patch."""
 
@@ -189,6 +222,9 @@ class ManagedTask(TaskCallbacks):
                 }
             output_path = result["chinese_srt"] if result else None
             status = self.progress.status.value
+            selected_asr_model = result.get("selected_asr_model") if result else None
+            if selected_asr_model is None and self.input_type in {InputType.VIDEO, InputType.AUDIO}:
+                selected_asr_model = (self.config_snapshot.get("asr") or {}).get("model")
             return {
                 "task_id": self.task_id,
                 "id": self.task_id,
@@ -217,7 +253,7 @@ class ManagedTask(TaskCallbacks):
                 "error": self.error,
                 "warnings": list(result.get("warnings", [])) if result else [],
                 "processing_summary": copy.deepcopy(result.get("processing_summary", {})) if result else {},
-                "selected_asr_model": result.get("selected_asr_model") if result else None,
+                "selected_asr_model": selected_asr_model,
                 "selected_translation_model": result.get("selected_translation_model") if result else None,
                 "upload_id": self.upload_id,
                 "result": result,
@@ -596,6 +632,15 @@ class TaskService:
                 source_path=media_path,
                 callbacks=callbacks,
             )
+
+            def recheck_cues(cues):
+                nonlocal audio_path
+                if audio_path is None:
+                    callbacks.on_stage(TaskStage.EXTRACTING_AUDIO, "正在准备局部复听音频")
+                    audio_path = self._prepare_audio(media_path, input_type, callbacks)
+                    callbacks.on_stage(TaskStage.TRANSLATING, "正在复听疑点对白")
+                return self._recheck_audio(audio_path, cues, language, callbacks)
+
             result = self._translate_source_document(
                 segments,
                 media_path,
@@ -605,7 +650,7 @@ class TaskService:
                 callbacks,
                 started,
                 original_path,
-                audio_path=audio_path,
+                recheck_audio=recheck_cues,
             )
             return result
         finally:
@@ -693,7 +738,7 @@ class TaskService:
         callbacks: TaskCallbacks,
         started: float,
         original_path: Path,
-        audio_path: Path | None = None,
+        recheck_audio=None,
     ) -> TaskResult:
         selected_asr_model = self._selected_asr_model() if input_type in {"video", "audio"} else None
         source_document = document_from_segments(segments)
@@ -763,7 +808,7 @@ class TaskService:
             checkpoint_dir=self._layout_for(source_path, callbacks).publish_dir.parent / "translation-cache",
             on_activity=lambda text: callbacks.on_stage(TaskStage.TRANSLATING, text),
             on_agent_update=getattr(callbacks, "on_agent_update", None),
-            recheck_audio=(lambda cues: self._recheck_audio(audio_path, cues, source_lang, callbacks)) if audio_path else None,
+            recheck_audio=recheck_audio,
             check_interrupt=lambda: self._pause_gate(callbacks),
             on_chunk_complete=lambda done, total: callbacks.on_progress(
                 45 + round(45 * done / total), round(100 * done / total),
@@ -915,6 +960,7 @@ class TaskRegistry:
         upload_id: str | None = None,
         workflow_mode: str | None = None,
         content_profile: str = "general",
+        asr_policy: str | None = None,
         _task_id: str | None = None,
         _start: bool = True,
     ) -> ManagedTask:
@@ -995,11 +1041,24 @@ class TaskRegistry:
             upload_id=upload_id,
         )
         task.progress.status = TaskStatus.RUNNING
+        asr_policy_reason: str | None = asr_policy
         if input_type in {InputType.VIDEO, InputType.AUDIO}:
             asr_patch: dict[str, Any] = {}
             if asr_preset or asr_engine or asr_model:
                 # 单任务请求只临时覆盖 ASR preset，不写入用户 config.json。
                 asr_patch.update(asr_config_for_preset(asr_preset, engine=asr_engine, model=asr_model))
+            else:
+                automatic_asr, asr_policy_reason = _quality_first_asr_selection(
+                    current_config,
+                    input_type=input_type,
+                    content_profile=effective_content_profile,
+                    source_lang=source_lang,
+                    asr_preset=asr_preset,
+                    asr_engine=asr_engine,
+                    asr_model=asr_model,
+                )
+                if automatic_asr:
+                    asr_patch.update(automatic_asr)
             if source_lang:
                 asr_patch["language"] = source_lang
             if asr_patch:
@@ -1010,7 +1069,8 @@ class TaskRegistry:
             "output_dir": str(effective_output_dir) if effective_output_dir else None,
             "target_language": target_language, "translation_profile": effective_primary,
             "fallback_chain": effective_fallback, "upload_id": upload_id,
-            "workflow_mode": effective_mode, "content_profile": effective_content_profile}
+            "workflow_mode": effective_mode, "content_profile": effective_content_profile,
+            "asr_policy": asr_policy_reason}
         task._persist = self._save
         logger.info(
             "创建任务 %s：type=%s path=%s workflow=%s asr_preset=%s",

@@ -36,6 +36,15 @@ def test_lossless_join_and_input_validation():
     with pytest.raises(ValueError):reconstruct_dialogue_units(cues)
 
 
+def test_japanese_word_fragments_bridge_long_asr_gaps():
+    cues=[{'id':1,'start_ms':0,'end_ms':1000,'text':'見たことあるか?好'},
+          {'id':2,'start_ms':5500,'end_ms':7000,'text':'きだって言'},
+          {'id':3,'start_ms':8200,'end_ms':9000,'text':'ってみなさい'}]
+    units=reconstruct_dialogue_units(cues,max_gap_ms=1200)
+    assert len(units)==1
+    assert units[0].source=='見たことあるか?好きだって言ってみなさい'
+
+
 def test_missing_duplicate_boolean_and_unknown_units_rejected():
     units=reconstruct_dialogue_units(source()['cues'])
     for rows in [[],[{'unit_id':True,'text':'好'}],[{'unit_id':9,'text':'好'}],
@@ -58,15 +67,20 @@ def test_layout_conserves_complete_text_and_envelope():
     cues=[{'id':1,'start_ms':0,'end_ms':12000,'text':'原文'}]
     text='这是第一句比较长的完整话语，这也是比较长的第二句话语，但是不能把中文单词机械切断。'
     rows=lay_out_translations(cues,reconstruct_dialogue_units(cues),{1:{'text':text}})
-    assert ''.join(r['text'] for r in rows)==text
+    assert ''.join(r['text'].replace('\n','') for r in rows)==text
     assert rows[0]['start_ms']==0 and rows[-1]['end_ms']==12000
     assert all(a['end_ms']==b['start_ms'] for a,b in zip(rows,rows[1:]))
+    assert all(len(line)<=16 for row in rows for line in row['text'].splitlines())
+    assert all(len(row['text'].splitlines())<=2 for row in rows)
+    assert all(len(row['text'].replace('\n',''))<=32 for row in rows)
 
 
 def test_chinese_fluency_gate_catches_publish_blocking_fragments():
     assert chinese_fluency_flags('被别人。被别人或外国人。觉得不错。') == ('存在无谓语介词残句',)
     assert '残留日语假名' in chinese_fluency_flags('名字是ひなこ。')
     assert '片段没有独立语义' in chinese_fluency_flags('的。')
+    assert chinese_fluency_flags('嗯？') == ()
+    assert chinese_fluency_flags('对。') == ()
     assert chinese_fluency_flags('我希望得到其他人和海外人士的认可。') == ()
 
 
@@ -92,6 +106,27 @@ def test_review_compares_every_unit_once_and_uncertainty_is_not_task_failure(tmp
     assert 'review_contract' in calls[-1]
     assert result.completion_requests==3 and p.agent_summary['warning_count']==1
     assert p.warnings and len(result.segments)==4
+
+
+def test_review_uncertainty_triggers_bounded_audio_recheck_and_records_evidence(tmp_path):
+    client=Client();client.flag=True
+    listened=[]
+    def recheck(cues):
+        listened.extend(cue['id'] for cue in cues)
+        return {2:'いいえ。'}
+
+    p=AdvancedPipelineService({'translation':{'quality_review':True}},completion_client=client)
+    result=p.translate(source(),content_profile='general',checkpoint_dir=tmp_path,recheck_audio=recheck)
+    state=json.loads(next(tmp_path.glob('semantic-*/state.json')).read_text(encoding='utf8'))
+
+    assert listened == [2]
+    assert p.audio_recheck_count == 1
+    assert state['entries'][1]['source']['text'] == 'はい。'
+    assert state['entries'][1]['audio_recheck'] == 'いいえ。'
+    assert any(json.loads(prompt).get('units', [{}])[0].get('audio_recheck_alternative') == 'いいえ。'
+               for prompt, system in client.calls if 'ASR transcript' not in system)
+    assert any(event['action']=='audio_recheck' for event in state['events'])
+    assert len(result.segments)==4
 
 
 def test_cancellation_not_swallowed_by_brief(tmp_path):

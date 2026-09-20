@@ -307,9 +307,17 @@ The public package is written only under `artifacts/`; local `config.json`, cach
 
 ## Release Notes
 
-当前开发版本：`0.2.4`（尚未公开发布）
+当前开发版本：`0.2.5`（尚未公开发布）
 
 最新公开版本：[`v0.1.3`](https://github.com/Zenith-Angle/VideoSubtitle/releases/tag/v0.1.3)
+
+### 0.2.5
+
+- 日语 JAV 视频默认使用 Whisper Large V3 质量优先识别；用户显式选择其他模型时仍尊重任务设置。
+- 翻译 Agent 新增日语断词重建、全量独立审校和疑难片段定点复听，原始 ASR 与复听候选分别留档。
+- 远程模型请求记录真实重试次数与 HTTP 状态；服务不可用时保留可恢复检查点并显示具体原因。
+- 中文字幕按完整语义分句，并采用每行最多 16 个紧凑字符、每块最多两行的可读布局。
+- 工作台界面重构为默认浅色并支持深色主题，集中呈现任务阶段、质量提示和输出结果。
 
 ### 0.2.4
 

@@ -13,9 +13,13 @@ class DialogueUnit:
     end_ms: int
     source: str
     uncertain: tuple[str, ...] = ()
+    audio_recheck: str = ''
 
     def as_prompt_item(self):
-        return {'unit_id': self.id, 'source': self.source}
+        item = {'unit_id': self.id, 'source': self.source}
+        if self.audio_recheck:
+            item['audio_recheck_alternative'] = self.audio_recheck
+        return item
 
     def evidence(self):
         return {'id': self.id, 'source_ids': list(self.source_ids), 'start_ms': self.start_ms,
@@ -45,8 +49,18 @@ def reconstruct_dialogue_units(cues: Iterable[Mapping[str, Any]], *, max_duratio
     for c in rows:
         if group:
             prev = group[-1]
-            boundary = (c['start_ms']-prev['end_ms'] > max_gap_ms or len(group) >= max_cues
+            gap_ms = c['start_ms']-prev['end_ms']
+            lexical_bridge = (
+                gap_ms <= 6_000
+                and any(
+                    str(prev['text']).rstrip().endswith(left)
+                    and str(c['text']).lstrip().startswith(right)
+                    for left, right in (('好', 'き'), ('言', 'って'), ('思', 'って'))
+                )
+            )
+            boundary = (not lexical_bridge and (gap_ms > max_gap_ms or len(group) >= max_cues
                         or c['end_ms']-group[0]['start_ms'] > max_duration_ms)
+                        )
             if boundary:
                 flush()
         group.append(c)
@@ -120,6 +134,9 @@ def parse_semantic_translation(raw, units):
 def chinese_fluency_flags(text: str) -> tuple[str, ...]:
     """Cheap gates for defects that a final Chinese subtitle must not publish silently."""
     flags = []
+    normalized = re.sub(r'[。！？!?；;…]+$', '', text.strip())
+    if normalized in {'嗯', '啊', '哦', '诶', '哎', '欸', '对', '好', '是', '不', '行', '喂'}:
+        return ()
     if re.search(r'[\u3040-\u30ff]', text):
         flags.append('残留日语假名')
     if re.search(r'(?:^|[。！？!?；;])(?:被|把|从|向|给|跟|和|与|或|在|对|为|由|以)(?:别人|其他人|外国人|他人|人家)?[。！？!?；;]', text):
@@ -127,6 +144,27 @@ def chinese_fluency_flags(text: str) -> tuple[str, ...]:
     if re.fullmatch(r'(?:的|了|着|过|吗|呢|啊|哦|嗯|吧|和|与|或|在|被|把|从|对|给|为)[。！？!?；;…]*', text.strip()):
         flags.append('片段没有独立语义')
     return tuple(flags)
+
+
+def _subtitle_display_parts(text: str, max_line_chars: int = 16) -> list[str]:
+    clauses = re.findall(r'.+?(?:[，。！？!?；;]|$)', text, re.S) or [text]
+    lines = []
+    closing = '，。！？!?；;：、）】》”’'
+    for clause in clauses:
+        remaining = clause
+        while len(remaining) > max_line_chars:
+            cut = max_line_chars
+            while cut > 1 and remaining[cut] in closing:
+                cut -= 1
+            lines.append(remaining[:cut])
+            remaining = remaining[cut:]
+        if not remaining:
+            continue
+        if lines and len(lines[-1]) + len(remaining) <= max_line_chars:
+            lines[-1] += remaining
+        else:
+            lines.append(remaining)
+    return ['\n'.join(lines[index:index + 2]) for index in range(0, len(lines), 2)]
 
 
 def lay_out_translations(cues, units, translations):
@@ -142,24 +180,14 @@ def lay_out_translations(cues, units, translations):
         text = translations[unit.id]['text'].strip()
         if not text:
             raise ValueError('布局不能用占位符替代空译文')
-        clauses = re.findall(r'.+?(?:[，。！？!?；;]|$)', text, re.S)
-        parts, current = [], ''
-        for clause in clauses:
-            if current and (len(current)+len(clause) > 36):
-                parts.append(current)
-                current = ''
-            current += clause
-        if current:
-            parts.append(current)
-        if not parts:
-            parts = [text]
+        parts = _subtitle_display_parts(text)
         next_start = units[unit_index + 1].start_ms if unit_index + 1 < len(units) else unit.end_ms
         required_end = unit.start_ms + round(len(text) / 9 * 1000)
         display_end = max(unit.end_ms, min(next_start, required_end))
         duration = display_end-unit.start_ms
-        cursor, used, total = unit.start_ms, 0, sum(len(t) for t in parts)
+        cursor, used, total = unit.start_ms, 0, sum(len(t.replace('\n', '')) for t in parts)
         for idx, part in enumerate(parts):
-            used += len(part)
+            used += len(part.replace('\n', ''))
             end = display_end if idx == len(parts)-1 else unit.start_ms+round(duration*used/total)
             if end <= cursor:
                 raise ValueError('话语过短，无法在证据时间内布局')

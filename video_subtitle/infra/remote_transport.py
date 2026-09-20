@@ -116,6 +116,8 @@ class RemoteTransport:
         self._sleep = sleep
         self._clock = clock
         self._jitter = jitter
+        self.last_attempts = 0
+        self.last_status_code: int | None = None
 
     @property
     def endpoint(self) -> str:
@@ -152,7 +154,10 @@ class RemoteTransport:
         if effective_timeout <= 0:
             raise RemoteTransportError("远端请求配置无效")
         request_headers = self._headers(headers)
+        self.last_attempts = 0
+        self.last_status_code = None
         for attempt in range(self.config.request_retries + 1):
+            self.last_attempts = attempt + 1
             try:
                 with self._new_client() as client:
                     with client.stream(
@@ -163,6 +168,7 @@ class RemoteTransport:
                         timeout=effective_timeout,
                     ) as response:
                         status_code = response.status_code
+                        self.last_status_code = status_code
                         response_headers = response.headers
                         response_media_type = response_headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
                         if 300 <= status_code < 400:

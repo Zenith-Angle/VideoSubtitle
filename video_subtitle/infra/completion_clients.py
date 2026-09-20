@@ -103,6 +103,8 @@ class OpenAICompatibleCompletionClient:
         self.profile_id = config.profile_id
         self._remote_transport = remote_transport
         self.usage_totals: dict[str, int] = {}
+        self.last_transport_attempts = 0
+        self.last_transport_status: int | None = None
 
     def _transport(self) -> RemoteTransport:
         if self._remote_transport is not None:
@@ -178,14 +180,18 @@ class OpenAICompatibleCompletionClient:
             payload["reasoning_effort"] = effective_effort
         if response_format is not None:
             payload["response_format"] = dict(response_format)
+        transport = self._transport()
         try:
-            data = self._transport().post_chat_completion(
+            data = transport.post_chat_completion(
                 payload,
                 headers=headers,
                 timeout=timeout or self.config.timeout,
             )
         except RemoteTransportError as exc:
             raise ProviderUnavailableError(_safe_error(self.name, exc)) from exc
+        finally:
+            self.last_transport_attempts = int(getattr(transport, "last_attempts", 0) or 0)
+            self.last_transport_status = getattr(transport, "last_status_code", None)
         usage = data.get("usage", {}) if isinstance(data, dict) else {}
         if isinstance(usage, dict):
             for key in ("prompt_tokens", "completion_tokens", "total_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens"):
@@ -297,6 +303,16 @@ class FallbackCompletionClient:
         self.clients = list(clients)
         self.warnings = warnings if warnings is not None else []
         self.last_attempts: list[CompletionAttempt] = []
+        self.last_transport_attempts = 0
+        self.last_transport_statuses: list[int] = []
+
+    def _collect_transport_stats(self, client: CompletionClient) -> None:
+        attempts = int(getattr(client, "last_transport_attempts", 0) or 0)
+        if attempts > 0:
+            self.last_transport_attempts += attempts
+        status = getattr(client, "last_transport_status", None)
+        if isinstance(status, int):
+            self.last_transport_statuses.append(status)
 
     @property
     def usage_totals(self) -> dict[str, int]:
@@ -371,6 +387,8 @@ class FallbackCompletionClient:
         reasoning_effort: str | None = None,
     ) -> CompletionResponse:
         self.last_attempts = []
+        self.last_transport_attempts = 0
+        self.last_transport_statuses = []
         if not self.clients:
             raise ProviderUnavailableError("没有可用的 completion provider")
         errors: list[str] = []
@@ -409,6 +427,7 @@ class FallbackCompletionClient:
             except TranslationInterrupted:
                 raise
             except CompletionValidationError as exc:
+                self._collect_transport_stats(client)
                 retryable = True
                 self.last_attempts.extend(getattr(client, "recovery_attempts", []))
                 error = str(exc)
@@ -418,6 +437,7 @@ class FallbackCompletionClient:
                 )
                 continue
             except ProviderUnavailableError as exc:
+                self._collect_transport_stats(client)
                 self.last_attempts.extend(getattr(client, "recovery_attempts", []))
                 retryable = retryable or isinstance(exc, CompletionRetryableError)
                 error = str(exc)
@@ -426,6 +446,7 @@ class FallbackCompletionClient:
                     CompletionAttempt(provider, model, False, error, profile_id, "provider", attempt_context)
                 )
                 continue
+            self._collect_transport_stats(client)
             recovered = getattr(client, "recovery_attempts", [])
             self.last_attempts.extend(recovered)
             if recovered:

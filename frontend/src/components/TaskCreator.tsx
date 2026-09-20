@@ -246,6 +246,9 @@ export function TaskCreator({
                 </option>
               ))}
             </select>
+            {resolvedSettings.asrRecommendation ? (
+              <small className="field-hint">{resolvedSettings.asrRecommendation}</small>
+            ) : null}
           </label>
           <label className="field">
             <span>原文语言</span>

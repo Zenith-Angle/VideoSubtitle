@@ -98,6 +98,8 @@ def test_remote_transport_retries_connect_and_retryable_server_errors() -> None:
     assert client.post_chat_completion({"model": "m"}) == {"ok": True}
     assert attempts == 3
     assert sleeps == [0.5, 1.0]
+    assert client.last_attempts == 3
+    assert client.last_status_code == 200
 
 
 def test_remote_transport_honors_retry_after_seconds_and_http_date() -> None:

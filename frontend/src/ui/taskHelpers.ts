@@ -116,15 +116,24 @@ export interface ResolvedTaskSettings {
   workflowMode: WorkflowMode;
   asrPreset: (typeof asrPresets)[number];
   sourceLanguage: string;
+  asrRecommendation?: string;
 }
 
 export function resolveTaskSettings(config: AppConfig, draft: DraftTask): ResolvedTaskSettings {
   const configuredPreset = resolveAsrPreset(config);
-  const asrPreset = asrPresets.find((item) => item.value === (draft.asrPreset?.trim() || configuredPreset.value)) ?? configuredPreset;
+  const sourceLanguage = draft.sourceLanguage?.trim() || config.translation.source_language || config.asr.language || "auto";
+  const explicitPreset = draft.asrPreset?.trim();
+  const qualityFirstJav = draft.contentProfile === "jav"
+    && (sourceLanguage === "ja" || sourceLanguage === "auto")
+    && !explicitPreset
+    && configuredPreset.value === "sensevoice-optimized";
+  const requestedPreset = qualityFirstJav ? "large-v3" : (explicitPreset || configuredPreset.value);
+  const asrPreset = asrPresets.find((item) => item.value === requestedPreset) ?? configuredPreset;
   return {
     workflowMode: resolveWorkflowMode(config, draft),
     asrPreset,
-    sourceLanguage: draft.sourceLanguage?.trim() || config.translation.source_language || config.asr.language || "auto",
+    sourceLanguage,
+    asrRecommendation: qualityFirstJav ? "JAV 日语优先使用 Whisper Large V3" : undefined,
   };
 }
 

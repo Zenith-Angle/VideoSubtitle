@@ -117,7 +117,9 @@ export const defaultConfig: AppConfig = {
 };
 
 const jsonHeaders = { "Content-Type": "application/json" };
-const DEFAULT_ASR_PRESET = "sensevoice-optimized";
+// Quality-first fallback for legacy configs that only expose engine/model.
+// Explicit task or global presets still win over this fallback.
+const DEFAULT_ASR_PRESET = "large-v3";
 
 export function setSessionToken(token: string) {
   sessionToken = token;

@@ -55,6 +55,28 @@ describe("task workflow settings", () => {
     expect(payload.content_profile).toBe("jav");
   });
 
+  it("uses Large V3 for Japanese JAV when a legacy SenseVoice config is only a default", () => {
+    const config = mergeConfig({
+      asr: { ...defaultConfig.asr, preset: "sensevoice-optimized", engine: "sensevoice", model: "sensevoice" },
+      translation: { ...defaultConfig.translation, source_language: "ja" },
+    });
+
+    const settings = resolveTaskSettings(config, { ...draft, contentProfile: "jav" });
+    expect(settings.asrPreset.value).toBe("large-v3");
+    expect(settings.asrRecommendation).toContain("Large V3");
+    expect(buildTaskPayload(config, { ...draft, contentProfile: "jav" }).asr_preset).toBe("large-v3");
+  });
+
+  it("preserves an explicit ASR override for Japanese JAV", () => {
+    const config = mergeConfig({
+      asr: { ...defaultConfig.asr, preset: "sensevoice-optimized", engine: "sensevoice", model: "sensevoice" },
+      translation: { ...defaultConfig.translation, source_language: "ja" },
+    });
+
+    expect(resolveTaskSettings(config, { ...draft, contentProfile: "jav", asrPreset: "sensevoice-optimized" }).asrPreset.value)
+      .toBe("sensevoice-optimized");
+  });
+
   it("preserves advanced correction for subtitle input", () => {
     const payload = buildTaskPayload(
       defaultConfig,

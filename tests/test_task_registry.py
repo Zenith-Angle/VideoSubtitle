@@ -264,6 +264,49 @@ def test_task_snapshot_contains_effective_options_and_frontend_fields(config_man
     assert {"id", "input_path", "overall_progress", "status"}.issubset(snapshot)
 
 
+def test_jav_japanese_uses_quality_first_asr_for_legacy_default(config_manager, tmp_path) -> None:
+    config_manager.update({
+        "asr": {
+            "preset": "sensevoice-optimized",
+            "engine": "sensevoice",
+            "model": "sensevoice",
+        }
+    })
+    task = TaskRegistry(config_manager).create(
+        tmp_path / "episode.mp4",
+        InputType.VIDEO,
+        source_lang="ja",
+        content_profile="jav",
+        _start=False,
+    )
+
+    assert task.config_snapshot["asr"]["preset"] == "large-v3"
+    assert task.config_snapshot["asr"]["engine"] == "faster-whisper"
+    assert "Large V3" in task.request_options["asr_policy"]
+    assert task.snapshot()["selected_asr_model"] == "large-v3"
+
+
+def test_jav_japanese_keeps_explicit_sensevoice_override(config_manager, tmp_path) -> None:
+    config_manager.update({
+        "asr": {
+            "preset": "sensevoice-optimized",
+            "engine": "sensevoice",
+            "model": "sensevoice",
+        }
+    })
+    task = TaskRegistry(config_manager).create(
+        tmp_path / "episode.mp4",
+        InputType.VIDEO,
+        source_lang="ja",
+        content_profile="jav",
+        asr_preset="sensevoice-optimized",
+        _start=False,
+    )
+
+    assert task.config_snapshot["asr"]["preset"] == "sensevoice-optimized"
+    assert task.request_options["asr_policy"] is None
+
+
 def test_advanced_workflow_forces_two_pass_json_policy(monkeypatch, config_manager, tmp_path) -> None:
     captured: dict[str, object] = {}
     output = tmp_path / "movie.srt"

@@ -11,6 +11,7 @@ import json
 import logging
 import re
 import time
+from dataclasses import replace
 from pathlib import Path
 from video_subtitle.config.content_profiles import translation_instructions
 from video_subtitle.infra.completion_clients import CompletionValidationError, CompletionRetryableError, build_completion_client
@@ -21,10 +22,11 @@ from video_subtitle.services.subtitle_service import SubtitleService
 from video_subtitle.utils.file_utils import atomic_write_text
 
 logger = logging.getLogger(__name__)
-VERSION = 'semantic-v4'
+VERSION = 'semantic-v6'
 REVIEW_VERSION = 'native-editor-v3'
 SYSTEM = ('Translate continuous dialogue units into the requested target language. Read the document brief and neighboring source first. '
           'The brief is fallible context, not fact; original source and user glossary have priority. '
+          'An audio_recheck_alternative is a second ASR hypothesis, not an automatic correction. Compare it with the original source and context; never prefer it merely because it is newer. '
           'Resolve ASR word fragments using evidence. Do not invent names, speaker roles, gender, subject/object, or missing actions. '
           'Keep negation and speaker agency. Render natural spoken subtitles, not word-by-word fragments. '
           'Output ONLY valid JSON {"units":[{"unit_id":integer,"text":"translated dialogue","uncertain":"specific unresolved evidence, otherwise empty"}]}. '
@@ -50,7 +52,9 @@ JAV_LEXICON = (
     ' Adult-video register rule: preserve explicitness and vulgarity. Japanese まんこ/マンコ is vulgar and '
     'must not become euphemisms such as 小穴 or 那里; use 屄 or an equally explicit contextual Chinese term. '
     'ちんぽ/チンポ should use 鸡巴 or an equally explicit term, not 那里. Interpret イク as sexual climax only '
-    'when the local evidence supports it. Never infer a sexual act from an ambiguous verb alone.'
+    'when the local evidence supports it. エッチしたい means wanting sex, not wanting to ejaculate. '
+    'フェラチオ/フェラ means fellatio or oral stimulation of a penis, never cunnilingus; a near-ASR form such as '
+    'ヘラチ must remain uncertain unless context resolves it. Never infer a sexual act from an ambiguous verb alone.'
 )
 
 
@@ -102,6 +106,10 @@ class SemanticSubtitleAgent:
         finally:
             metric['seconds'] = round(time.monotonic()-t, 3)
             metric['attempts'] = max(1,len(getattr(client,'last_attempts',[])))
+            metric['transport_attempts'] = int(getattr(client, 'last_transport_attempts', 0) or 0)
+            statuses = getattr(client, 'last_transport_statuses', [])
+            if statuses:
+                metric['transport_statuses'] = [int(status) for status in statuses if isinstance(status, int)]
             # list.append is atomic; only coordinator serializes it.
             self.metrics.append(metric)
             logger.info('semantic_completion %s', json.dumps(metric, ensure_ascii=False))
@@ -113,7 +121,8 @@ class SemanticSubtitleAgent:
         p.ensure_available()
         cues = source_document['cues']
         source_language = source_language or language_of(cues)
-        units = reconstruct_dialogue_units(cues, joiner='' if source_language in {'ja','zh','ko'} else ' ',
+        joiner = '' if source_language in {'ja','zh','ko'} else ' '
+        units = reconstruct_dialogue_units(cues, joiner=joiner,
                                            max_gap_ms=1200, max_duration_ms=12000)
         terms = dict(glossary or {})
         system = '\n'.join((SYSTEM, JAV_LEXICON if content_profile == 'jav' else '',
@@ -158,6 +167,11 @@ class SemanticSubtitleAgent:
                             if entry.get('issue') == '重点核对未完成，保留已有译文':
                                 entry['issue'] = ''
                             entry.update(state='ready', reviewed=False)
+                for index, unit in enumerate(units):
+                    alternative = entries[unit.id].get('audio_recheck')
+                    if not isinstance(alternative, str) or not alternative.strip():
+                        continue
+                    units[index] = replace(unit, audio_recheck=alternative.strip())
             except (OSError, ValueError, KeyError, TypeError):
                 # Never silently overwrite a damaged ledger.
                 raise AgentNeedsAttention({'action':'needs_attention','message':'检查点校验失败，已保留原文件',
@@ -171,7 +185,9 @@ class SemanticSubtitleAgent:
                        'unresolved_ids':[i for i,e in entries.items() if e['state']!='ready'],
                        'warning_count':sum(bool(e['issue']) for e in entries.values()),
                        'state_path':str(path) if path else None,'events':events[-12:],
-                       'requests_this_run':len(self.metrics),'requests_total':len(previous_metrics)+len(self.metrics)}
+                       'requests_this_run':len(self.metrics),'requests_total':len(previous_metrics)+len(self.metrics),
+                       'transport_attempts_total':sum(int(m.get('transport_attempts', 0) or 0)
+                                                      for m in previous_metrics + self.metrics)}
             p.agent_summary = summary
             if path:
                 root.mkdir(parents=True,exist_ok=True)
@@ -221,8 +237,10 @@ class SemanticSubtitleAgent:
             except (CompletionValidationError,CompletionRetryableError):
                 brief_parts[key]={'summary':'','terms':[],'warning':'上下文提取失败，保留相邻原文作为证据'}
                 p.warnings.append('全片简报有未完成部分，译文已使用相邻原文。')
-            except ProviderUnavailableError:
-                save('waiting_service','翻译服务暂不可用；已保存计划，可以继续')
+            except ProviderUnavailableError as exc:
+                detail = str(exc).strip()
+                suffix = f'（{detail}）' if detail else ''
+                save('waiting_service',f'翻译服务暂不可用{suffix}；已保存计划，可以继续')
                 raise AgentNeedsAttention(p.agent_summary)
             save('context','上下文证据已保存')
         # Relevant local briefs and matching terms, bounded by the actual request size.
@@ -325,6 +343,42 @@ class SemanticSubtitleAgent:
                      if any(not entries[u.id].get('reviewed') for u in chunk)], True)
             repair_jobs = [[u for u in chunk if chinese_fluency_flags(entries[u.id]['text'])] for chunk in chunks]
             execute([job for job in repair_jobs if job], True)
+        # The semantic agent can identify ASR uncertainty, but the source cue is
+        # still the evidence. Re-listen only the first bounded set of flagged
+        # units, then rerun translation/review for the affected units. The
+        # original source stays in the ledger; corrections are recorded beside
+        # it so checkpoints remain identity-stable and auditable.
+        if recheck_audio and not failures:
+            candidates = [
+                u for u in units
+                if not entries[u.id].get('audio_recheck')
+                and (entries[u.id].get('issue') or chinese_fluency_flags(entries[u.id].get('text', '')))
+            ]
+            candidate_cues = [
+                {'id': u.id, 'start_ms': u.start_ms, 'end_ms': u.end_ms, 'text': u.source}
+                for u in candidates[:6]
+            ]
+            if candidate_cues:
+                repaired = recheck_audio(candidate_cues)
+                repaired = {
+                    int(source_id): str(text).strip()
+                    for source_id, text in (repaired or {}).items()
+                    if str(text).strip()
+                }
+                if repaired:
+                    affected = []
+                    for index, unit in enumerate(units):
+                        if unit.id not in repaired:
+                            continue
+                        units[index] = replace(unit, audio_recheck=repaired[unit.id])
+                        entries[unit.id]['audio_recheck'] = repaired[unit.id]
+                        affected.append(units[index])
+                    if affected:
+                        p.audio_recheck_count += len(repaired)
+                        save('audio_recheck', f'局部复听校正 {len(repaired)} 条原文，重新处理 {len(affected)} 个语义单元')
+                        execute([affected], False)
+                        execute([affected], True)
+        if p.quality_review and not failures:
             for u in units:
                 flags = chinese_fluency_flags(entries[u.id]['text'])
                 if flags:
