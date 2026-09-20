@@ -366,6 +366,15 @@ class ConfigManager:
         context = quality.get("context_cues", 4)
         if isinstance(context, bool) or not isinstance(context, int) or not 0 <= context <= 20:
             raise ValueError("上下文字幕条数必须是 0 到 20 的整数")
+        auto_refine = quality.get("auto_refine_enabled", True)
+        refine_rounds = quality.get("auto_refine_max_rounds", 2)
+        refine_units = quality.get("auto_refine_max_units", 48)
+        if not isinstance(auto_refine, bool):
+            raise ValueError("自动打磨开关必须是布尔值")
+        if isinstance(refine_rounds, bool) or not isinstance(refine_rounds, int) or not 0 <= refine_rounds <= 4:
+            raise ValueError("自动打磨轮数必须是 0 到 4 的整数")
+        if isinstance(refine_units, bool) or not isinstance(refine_units, int) or not 1 <= refine_units <= 200:
+            raise ValueError("自动打磨候选数必须是 1 到 200 的整数")
         instructions = quality.get("instructions", "")
         glossary = quality.get("glossary", {})
         if not isinstance(instructions, str) or len(instructions) > 8000:

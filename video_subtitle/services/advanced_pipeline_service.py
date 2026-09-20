@@ -222,6 +222,9 @@ class AdvancedPipelineService:
         self.quality_review = bool(quality.get("quality_review", False))
         self.semantic_units = bool(quality.get("semantic_units", True))
         self.semantic_workers = max(1, min(4, int(quality.get("semantic_workers", 2))))
+        self.auto_refine_enabled = bool(quality.get("auto_refine_enabled", True))
+        self.auto_refine_max_rounds = max(0, min(4, int(quality.get("auto_refine_max_rounds", 2))))
+        self.auto_refine_max_units = max(1, min(200, int(quality.get("auto_refine_max_units", 48))))
         self.effective_config = effective
         self.injected_client = completion_client is not None
         self.translation_instructions = str(quality.get("instructions") or "").strip()

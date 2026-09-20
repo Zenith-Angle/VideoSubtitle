@@ -55,6 +55,11 @@ export interface TaskRecord {
     schema?: string;
     warning_count?: number;
     requests_total?: number;
+    accepted_count?: number;
+    polished_count?: number;
+    source_uncertain_count?: number;
+    refinement_round?: number;
+    refinement_limit_count?: number;
     action: string;
     total: number;
     ready: number;
@@ -196,6 +201,9 @@ export interface AppConfig {
     context_cues?: number;
     instructions?: string;
     glossary?: Record<string, string>;
+    auto_refine_enabled?: boolean;
+    auto_refine_max_rounds?: number;
+    auto_refine_max_units?: number;
     source_language: string;
     target_language: string;
     primary_profile: string;

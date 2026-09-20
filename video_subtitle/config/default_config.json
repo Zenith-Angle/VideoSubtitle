@@ -108,7 +108,10 @@
     "context_cues": 8,
     "instructions": "",
     "glossary": {},
-    "quality_review": true
+    "quality_review": true,
+    "auto_refine_enabled": true,
+    "auto_refine_max_rounds": 2,
+    "auto_refine_max_units": 48
   },
   "paths": {
     "ffmpeg_path": "",

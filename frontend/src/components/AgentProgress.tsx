@@ -41,10 +41,10 @@ export function AgentProgress({task, backendUrl}: {task: TaskRecord; backendUrl?
   }
   return <div className="agent-progress">
     <ol className="agent-steps" aria-label="字幕执行流程">
-      {(semantic ? ['识别原文', '全片上下文与话语翻译', '独立审校', '生成字幕'] : ['识别原文', '上下文翻译', '局部修复与审校', '输出字幕']).map((label, index) =>
+      {(semantic ? ['识别原文', '全片上下文与话语翻译', '独立审校与自动打磨', '生成字幕'] : ['识别原文', '上下文翻译', '局部修复与审校', '输出字幕']).map((label, index) =>
         <li key={label} className={index === 0 || (index === 1 && agent.pending === 0) || (index === 2 && (semantic ? agent.action === 'finished' : agent.ready === agent.total)) || (index === 3 && task.status === 'completed') ? 'complete' : ''}>{label}</li>)}
     </ol>
-    <div className="agent-counts"><span>{semantic ? '已处理话语' : '已完成'} <b>{agent.ready}/{agent.total}</b></span><span>待核对 <b>{agent.draft}</b></span><span>待翻译 <b>{agent.pending}</b></span>{!!agent.warning_count && <span>核对提示 <b>{agent.warning_count}</b></span>}</div>
+    <div className="agent-counts"><span>{semantic ? '已处理话语' : '已完成'} <b>{agent.ready}/{agent.total}</b></span>{semantic && agent.accepted_count != null ? <span>质量已通过 <b>{agent.accepted_count}</b></span> : null}{semantic && !!agent.polished_count ? <span>自动打磨 <b>{agent.polished_count}</b></span> : null}{semantic && !!agent.source_uncertain_count ? <span>原文存疑 <b>{agent.source_uncertain_count}</b></span> : null}<span>待核对 <b>{agent.draft}</b></span><span>待翻译 <b>{agent.pending}</b></span>{!!agent.warning_count && <span>核对提示 <b>{agent.warning_count}</b></span>}</div>
     <details className="agent-details"><summary>查看执行过程</summary><ol>{agent.events?.map((event, index) => <li key={index}>{event.message}</li>)}</ol></details>
     {canReview ? <div className="agent-intervention">
       <p>{task.status === 'completed' ? '完整字幕已可用。以下听写或译法仍有疑点，可按需核对并修正。' : '已完成结果会继续复用。可以继续处理或先修正问题话语；服务异常时可在“翻译服务”中修复配置。'}</p>

@@ -1288,6 +1288,20 @@ a {
   min-height: 18px;
   accent-color: var(--accent);
 }
+.refine-switch {
+  min-height: 44px;
+  align-self: end;
+}
+.refine-switch span {
+  display: grid;
+  gap: 3px;
+  font-weight: 550;
+}
+.refine-switch small {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 400;
+}
 .local-path-browser {
   align-self: center;
   margin: auto;

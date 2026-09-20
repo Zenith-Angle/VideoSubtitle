@@ -32,11 +32,26 @@ def test_default_config_uses_project_models(config_manager: ConfigManager) -> No
     assert cfg["translation"]["context_after"] == 0
     assert cfg["translation"]["context_strategy"] == "off"
     assert cfg["translation"]["scene_gap_seconds"] == 30.0
+    assert cfg["translation"]["auto_refine_enabled"] is True
+    assert cfg["translation"]["auto_refine_max_rounds"] == 2
+    assert cfg["translation"]["auto_refine_max_units"] == 48
     planning = cfg["translation"]["subtitle_planning"]
     assert planning["enabled"] is False
     assert planning["preprocess_enabled"] is False
     assert planning["postprocess_enabled"] is False
     assert planning["predictive_completion"] is False
+
+
+@pytest.mark.parametrize("patch", [
+    {"auto_refine_enabled": "yes"},
+    {"auto_refine_max_rounds": True},
+    {"auto_refine_max_rounds": 5},
+    {"auto_refine_max_units": 0},
+    {"auto_refine_max_units": 201},
+])
+def test_auto_refine_limits_are_validated(config_manager: ConfigManager, patch: dict) -> None:
+    with pytest.raises(ValueError, match="自动打磨"):
+        config_manager.update({"translation": patch})
 
 
 def test_concurrent_config_updates_do_not_lose_independent_keys(config_manager: ConfigManager) -> None:

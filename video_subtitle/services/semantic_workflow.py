@@ -75,7 +75,8 @@ def validate_unit_coverage(units, cue_ids):
 
 
 def semantic_translation_prompt(units, *, source_language, target_language, document_brief=None,
-                                before=(), after=(), glossary=None, drafts=None):
+                                before=(), after=(), glossary=None, drafts=None,
+                                review_round=0):
     value = {'task': 'translate_dialogue_units', 'source_language': source_language,
              'target_language': target_language, 'document_brief': document_brief or {},
              'glossary': glossary or {}, 'context_before': list(before), 'context_after': list(after),
@@ -83,8 +84,14 @@ def semantic_translation_prompt(units, *, source_language, target_language, docu
              'output_contract': {'units': [{'unit_id': 'same input ID', 'text': 'complete translated dialogue',
                                            'uncertain': 'specific unresolved ambiguity or empty string'}]}}
     if drafts is not None:
-        value['task'] = 'adjudicate_dialogue_units'
+        value['task'] = 'refine_dialogue_units' if review_round else 'adjudicate_dialogue_units'
+        value['review_round'] = review_round
         value['drafts'] = drafts
+        value['output_contract']['units'][0].update({
+            'verdict': 'accept | revise | source_uncertain (classify the returned text)',
+            'quality_score': 'integer 0..100 for the returned text',
+            'problems': ['specific accuracy, fluency, style or terminology problem found in the supplied draft'],
+        })
         value['review_contract'] = (
             'Act as the final native-language subtitle editor. Compare every draft against its source unit and '
             'surrounding context. Correct mistranslation, literal idioms, omitted or invented meaning, negation, '
@@ -95,12 +102,16 @@ def semantic_translation_prompt(units, *, source_language, target_language, docu
             'target subtitle. For Chinese output, uncertain names must use readable Chinese phonetic text or a neutral '
             'role, and wholly unintelligible speech may use an ellipsis; Japanese kana must never remain in target '
             'text. Preserve a good draft unchanged. A supplied quality_flags list is a defect to repair, '
-            'not optional advice. Return every supplied unit_id once using the normal units output contract.'
+            'not optional advice. Judge accuracy, fluency, style and terminology separately before editing. '
+            'Problems must be short and specific. The verdict classifies the returned text after editing: accept '
+            'means no material defect remains, revise means another focused pass is still useful, and '
+            'source_uncertain means the evidence cannot support a more definite translation. Do not mark a clear '
+            'translation as revise merely to make cosmetic changes. Return every supplied unit_id once.'
         )
     return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
 
 
-def parse_semantic_translation(raw, units):
+def parse_semantic_translation(raw, units, *, review=False):
     expected = {u.id for u in units}
     text = re.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip())
     value = json.loads(text)
@@ -125,7 +136,28 @@ def parse_semantic_translation(raw, units):
         uncertain = row.get('uncertain', '')
         if not isinstance(uncertain, str):
             raise ValueError('uncertain 必须是字符串')
-        result[uid] = {'text': row['text'].strip(), 'uncertain': uncertain.strip()}
+        translated = row['text'].strip()
+        parsed = {'text': translated, 'uncertain': uncertain.strip()}
+        if review:
+            verdict = row.get('verdict')
+            if verdict is None:
+                verdict = ('source_uncertain' if parsed['uncertain'] else
+                           ('revise' if chinese_fluency_flags(translated) else 'accept'))
+            if verdict not in {'accept', 'revise', 'source_uncertain'}:
+                raise ValueError('verdict 必须是 accept、revise 或 source_uncertain')
+            if parsed['uncertain'] and verdict == 'accept':
+                verdict = 'source_uncertain'
+            score = row.get('quality_score')
+            if score is None:
+                score = {'accept': 95, 'revise': 70, 'source_uncertain': 60}[verdict]
+            if isinstance(score, bool) or not isinstance(score, int) or not 0 <= score <= 100:
+                raise ValueError('quality_score 必须是 0 到 100 的整数')
+            problems = row.get('problems', [])
+            if not isinstance(problems, list) or any(not isinstance(problem, str) for problem in problems):
+                raise ValueError('problems 必须是字符串数组')
+            parsed.update(verdict=verdict, quality_score=score,
+                          problems=[problem.strip() for problem in problems if problem.strip()][:8])
+        result[uid] = parsed
     if set(result) != expected:
         raise ValueError('语义翻译响应没有覆盖全部单元')
     return result

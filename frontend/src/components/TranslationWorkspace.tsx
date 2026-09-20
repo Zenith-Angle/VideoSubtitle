@@ -93,7 +93,7 @@ export function TranslationWorkspace({
             <div><Gauge size={16} /><span>待核对<small>{agent?.warning_count ?? agent?.draft ?? 0} 条</small></span></div>
             <div><CircleAlert size={16} /><span>需要介入<small>{task.status === "needs_attention" ? "是" : "暂无"}</small></span></div>
           </div>
-          <div className="agent-route"><span>处理路径</span><ol><li className="done"><CheckCircle2 size={14} />识别原文</li><li className={progress > 20 ? "done" : "current"}><CheckCircle2 size={14} />上下文翻译</li><li className={progress > 70 ? "done" : "current"}><CheckCircle2 size={14} />独立审校</li><li className={task.status === "completed" ? "done" : "current"}><CheckCircle2 size={14} />字幕导出</li></ol></div>
+          <div className="agent-route"><span>处理路径</span><ol><li className="done"><CheckCircle2 size={14} />识别原文</li><li className={progress > 20 ? "done" : "current"}><CheckCircle2 size={14} />上下文翻译</li><li className={progress > 70 ? "done" : "current"}><CheckCircle2 size={14} />审校与自动打磨</li><li className={task.status === "completed" ? "done" : "current"}><CheckCircle2 size={14} />字幕导出</li></ol></div>
           <div className="inspector-footer"><button className="button-secondary"><RotateCcw size={15} />查看运行事件</button></div>
         </aside>
       </div>

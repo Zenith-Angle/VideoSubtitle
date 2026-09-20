@@ -54,6 +54,24 @@ def test_missing_duplicate_boolean_and_unknown_units_rejected():
     assert set(parsed)=={u.id for u in units}
 
 
+def test_structured_review_contract_is_validated_and_keeps_legacy_responses_compatible():
+    units=reconstruct_dialogue_units(source(1)['cues'])
+    reviewed=parse_semantic_translation(json.dumps({'units':[{
+        'unit_id':1,'text':'可以。','uncertain':'','verdict':'accept',
+        'quality_score':96,'problems':['初稿语序生硬'],
+    }]}),units,review=True)
+    assert reviewed[1]['verdict']=='accept'
+    assert reviewed[1]['quality_score']==96
+    legacy=parse_semantic_translation(json.dumps({'units':[{
+        'unit_id':1,'text':'可以。','uncertain':''
+    }]}),units,review=True)
+    assert legacy[1]['verdict']=='accept'
+    with pytest.raises(ValueError):
+        parse_semantic_translation(json.dumps({'units':[{
+            'unit_id':1,'text':'可以。','verdict':'revise','quality_score':True
+        }]}),units,review=True)
+
+
 def test_short_translation_never_creates_empty_cue_or_placeholder():
     cues=[{'id':1,'start_ms':0,'end_ms':500,'text':'こんにちは'},
           {'id':2,'start_ms':500,'end_ms':1000,'text':'世界'}]
@@ -106,6 +124,112 @@ def test_review_compares_every_unit_once_and_uncertainty_is_not_task_failure(tmp
     assert 'review_contract' in calls[-1]
     assert result.completion_requests==3 and p.agent_summary['warning_count']==1
     assert p.warnings and len(result.segments)==4
+    assert not any(call.get('task')=='refine_dialogue_units' for call in calls)
+
+
+class RefinementClient:
+    def __init__(self, interrupt_round=None):
+        self.calls=[]
+        self.interrupt_round=interrupt_round
+
+    def complete(self,prompt,**kwargs):
+        if 'ASR transcript' in kwargs['system_prompt']:
+            self.calls.append({'task':'context'})
+            return CompletionResponse('{"summary":"会话","terms":[]}','test','quality-model',finish_reason='stop')
+        request=json.loads(prompt)
+        self.calls.append(request)
+        round_no=request.get('review_round',0)
+        if request['task']=='refine_dialogue_units' and round_no==self.interrupt_round:
+            raise TranslationInterrupted('pause between refinement rounds')
+        rows=[]
+        for unit in request['units']:
+            uid=unit['unit_id']
+            if request['task']=='translate_dialogue_units':
+                rows.append({'unit_id':uid,'text':f'草稿 {uid}。','uncertain':''})
+            elif request['task']=='adjudicate_dialogue_units':
+                rows.append({
+                    'unit_id':uid,'text':f'草稿 {uid}。' if uid==1 else '第一版改写。','uncertain':'',
+                    'verdict':'accept' if uid==1 else 'revise','quality_score':96 if uid==1 else 68,
+                    'problems':[] if uid==1 else ['语气仍然生硬'],
+                })
+            elif round_no==1:
+                rows.append({'unit_id':uid,'text':'第二版改写。','uncertain':'','verdict':'revise',
+                             'quality_score':82,'problems':['上下文衔接仍可改善']})
+            else:
+                rows.append({'unit_id':uid,'text':'符合上下文的最终译文。','uncertain':'','verdict':'accept',
+                             'quality_score':97,'problems':[]})
+        return CompletionResponse(json.dumps({'units':rows},ensure_ascii=False),'test','quality-model',finish_reason='stop')
+
+
+def test_only_rejected_units_enter_bounded_multi_round_refinement(tmp_path):
+    client=RefinementClient()
+    pipeline=AdvancedPipelineService({'translation':{
+        'quality_review':True,'auto_refine_max_rounds':2,'auto_refine_max_units':8,
+    }},completion_client=client)
+    result=pipeline.translate(source(2),content_profile='general',checkpoint_dir=tmp_path)
+    state=json.loads(next(tmp_path.glob('semantic-*/state.json')).read_text(encoding='utf8'))
+    entries={entry['source']['id']:entry for entry in state['entries']}
+
+    assert result.completion_requests==5
+    assert entries[1]['text']=='草稿 1。'
+    assert entries[1]['stop_reason']=='accepted_initial'
+    assert entries[1]['refinement_rounds']==0
+    assert entries[2]['text']=='符合上下文的最终译文。'
+    assert entries[2]['stop_reason']=='accepted_after_refinement'
+    assert entries[2]['refinement_rounds']==2
+    assert [item['round'] for item in state['history']['2']]==[0,1,2]
+    assert pipeline.agent_summary['accepted_count']==2
+    assert pipeline.agent_summary['polished_count']==1
+    assert pipeline.agent_summary['warning_count']==0
+
+
+def test_refinement_resume_continues_from_saved_round(tmp_path):
+    client=RefinementClient(interrupt_round=2)
+    config={'translation':{
+        'quality_review':True,'auto_refine_max_rounds':2,'auto_refine_max_units':8,
+    }}
+    with pytest.raises(TranslationInterrupted):
+        AdvancedPipelineService(config,completion_client=client).translate(
+            source(2),content_profile='general',checkpoint_dir=tmp_path)
+    path=next(tmp_path.glob('semantic-*/state.json'))
+    interrupted=json.loads(path.read_text(encoding='utf8'))
+    assert interrupted['entries'][1]['refinement_rounds']==1
+
+    call_count=len(client.calls)
+    client.interrupt_round=None
+    result=AdvancedPipelineService(config,completion_client=client).translate(
+        source(2),content_profile='general',checkpoint_dir=tmp_path)
+    resumed=client.calls[call_count:]
+    assert result.completion_requests==1
+    assert [call.get('review_round') for call in resumed]==[2]
+
+
+def test_unchanged_refinement_stops_without_spending_remaining_rounds(tmp_path):
+    class NoChangeClient(RefinementClient):
+        def complete(self,prompt,**kwargs):
+            if 'ASR transcript' in kwargs['system_prompt']:
+                return super().complete(prompt,**kwargs)
+            request=json.loads(prompt)
+            if request.get('task')=='refine_dialogue_units':
+                self.calls.append(request)
+                rows=[{'unit_id':unit['unit_id'],'text':'第一版改写。','uncertain':'',
+                       'verdict':'revise','quality_score':68,'problems':['仍不够自然']}
+                      for unit in request['units']]
+                return CompletionResponse(json.dumps({'units':rows},ensure_ascii=False),'test','quality-model',finish_reason='stop')
+            return super().complete(prompt,**kwargs)
+
+    client=NoChangeClient()
+    pipeline=AdvancedPipelineService({'translation':{
+        'quality_review':True,'auto_refine_max_rounds':4,'auto_refine_max_units':8,
+    }},completion_client=client)
+    pipeline.translate(source(2),content_profile='general',checkpoint_dir=tmp_path)
+    state=json.loads(next(tmp_path.glob('semantic-*/state.json')).read_text(encoding='utf8'))
+    entry=state['entries'][1]
+    refinement_calls=[call for call in client.calls if call.get('task')=='refine_dialogue_units']
+    assert len(refinement_calls)==1
+    assert entry['stop_reason']=='no_change'
+    assert entry['refinement_rounds']==1
+    assert pipeline.agent_summary['warning_count']==1
 
 
 def test_review_uncertainty_triggers_bounded_audio_recheck_and_records_evidence(tmp_path):
@@ -127,6 +251,39 @@ def test_review_uncertainty_triggers_bounded_audio_recheck_and_records_evidence(
                for prompt, system in client.calls if 'ASR transcript' not in system)
     assert any(event['action']=='audio_recheck' for event in state['events'])
     assert len(result.segments)==4
+
+
+def test_source_uncertainty_is_preserved_while_publish_blocking_kana_is_refined(tmp_path):
+    class KanaClient:
+        def __init__(self): self.calls=[]
+        def complete(self,prompt,**kwargs):
+            if 'ASR transcript' in kwargs['system_prompt']:
+                return CompletionResponse('{"summary":"会话","terms":[]}','test','quality-model',finish_reason='stop')
+            request=json.loads(prompt);self.calls.append(request)
+            if request['task']=='translate_dialogue_units':
+                row={'unit_id':1,'text':'ひなこ。','uncertain':'姓名听写不确定'}
+            elif request['task']=='adjudicate_dialogue_units':
+                row={'unit_id':1,'text':'ひなこ。','uncertain':'姓名听写不确定','verdict':'source_uncertain',
+                     'quality_score':60,'problems':['残留日语假名']}
+            else:
+                row={'unit_id':1,'text':'日菜子。','uncertain':'','verdict':'accept',
+                     'quality_score':92,'problems':[]}
+            return CompletionResponse(json.dumps({'units':[row]},ensure_ascii=False),'test','quality-model',finish_reason='stop')
+
+    client=KanaClient()
+    pipeline=AdvancedPipelineService({'translation':{'quality_review':True}},completion_client=client)
+    result=pipeline.translate(source(1),content_profile='general',checkpoint_dir=tmp_path)
+    state=json.loads(next(tmp_path.glob('semantic-*/state.json')).read_text(encoding='utf8'))
+    entry=state['entries'][0]
+    assert result.segments[0].text=='日菜子。'
+    assert entry['verdict']=='source_uncertain'
+    assert entry['issue']=='姓名听写不确定'
+    assert entry['stop_reason']=='source_uncertain'
+    assert entry['refinement_rounds']==1
+    assert pipeline.agent_summary['warning_count']==1
+    assert [call.get('task') for call in client.calls]==[
+        'translate_dialogue_units','adjudicate_dialogue_units','refine_dialogue_units'
+    ]
 
 
 def test_cancellation_not_swallowed_by_brief(tmp_path):

@@ -173,6 +173,38 @@ export function ConfigPanel({
               上下文仅用于消歧，不会重复输出；过长请求会自动缩小范围。
             </small>
           </label>
+          <div className="form-grid">
+            <label className="switch-field refine-switch">
+              <span>
+                自动多轮打磨
+                <small>仅处理未通过审校的句子</small>
+              </span>
+              <input
+                type="checkbox"
+                disabled={saving}
+                checked={config.translation.auto_refine_enabled ?? true}
+                onChange={(e) =>
+                  translation({ auto_refine_enabled: e.target.checked })
+                }
+              />
+            </label>
+            <label className="field">
+              <span>
+                最多追加轮数 <small>达到质量标准会提前停止</small>
+              </span>
+              <select
+                disabled={saving || !(config.translation.auto_refine_enabled ?? true)}
+                value={config.translation.auto_refine_max_rounds ?? 2}
+                onChange={(e) =>
+                  translation({ auto_refine_max_rounds: Number(e.target.value) })
+                }
+              >
+                {[1, 2, 3, 4].map((n) => (
+                  <option value={n} key={n}>{n} 轮</option>
+                ))}
+              </select>
+            </label>
+          </div>
           <label className="field">
             <span>翻译要求</span>
             <textarea
