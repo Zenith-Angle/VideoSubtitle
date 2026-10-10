@@ -331,6 +331,7 @@ class FasterWhisperProvider(AsrProvider):
         language_probability = None
         windows = 0
         for path, offset, core_start, core_end in _iter_asr_windows(audio, chunk_seconds):
+            window_segments: list[AsrSegment] = []
             if options.progress_callback:
                 options.progress_callback(int(100 * core_start / duration) if duration else 0,
                                           f"识别 {core_start:.1f}/{duration:.1f} 秒", None)
@@ -360,13 +361,19 @@ class FasterWhisperProvider(AsrProvider):
                         continue
                     text = str(item.text).strip()
                 if text and end > start:
-                    segments.append(AsrSegment(max(core_start, start), min(core_end, end), text,
-                                               getattr(item, "avg_logprob", None), words))
+                    segment = AsrSegment(max(core_start, start), min(core_end, end), text,
+                                         getattr(item, "avg_logprob", None), words)
+                    segments.append(segment)
+                    window_segments.append(segment)
             windows += 1
             if options.progress_callback:
                 options.progress_callback(min(99, int(core_end / duration * 100)) if duration else 99,
                     f"已处理 {core_end:.1f}/{duration:.1f} 秒",
                     {"processed_seconds": core_end, "duration_seconds": duration})
+            if options.segment_callback and window_segments:
+                # The core interval owns these segments. The callback may apply
+                # backpressure while a downstream Agent drains its queue.
+                options.segment_callback(window_segments, core_start, core_end)
         if options.progress_callback:
             options.progress_callback(100, f"识别完成，共 {len(segments)} 条",
                 {"processed_seconds": duration, "duration_seconds": duration})
@@ -415,6 +422,7 @@ class SenseVoiceProvider(AsrProvider):
         fallback_segments = 0
         try:
             for chunk_path, chunk_start, chunk_end, temporary in chunks:
+                chunk_segments: list[AsrSegment] = []
                 if options.progress_callback and duration:
                     pct = max(1, min(99, int(chunk_start / duration * 100)))
                     options.progress_callback(
@@ -455,6 +463,7 @@ class SenseVoiceProvider(AsrProvider):
                                 if (clipped := _clip_segment_to_window(part, chunk_start, chunk_end)) is not None
                             ]
                             segments.extend(clipped_parts)
+                            chunk_segments.extend(clipped_parts)
                             timestamp_segments += len(clipped_parts)
                             continue
 
@@ -475,6 +484,7 @@ class SenseVoiceProvider(AsrProvider):
                     )
                     if fallback_segment is not None:
                         segments.append(fallback_segment)
+                        chunk_segments.append(fallback_segment)
                         fallback_segments += 1
                 if options.progress_callback and duration:
                     pct = max(1, min(99, int(chunk_end / duration * 100)))
@@ -485,6 +495,8 @@ class SenseVoiceProvider(AsrProvider):
                     )
                 if temporary:
                     chunk_path.unlink(missing_ok=True)
+                if options.segment_callback and chunk_segments:
+                    options.segment_callback(chunk_segments, chunk_start, chunk_end)
         finally:
             for chunk_path, _chunk_start, _chunk_end, temporary in chunks:
                 if temporary:
@@ -555,6 +567,8 @@ class WhisperXProvider(AsrProvider):
             )
             for item in result.get("segments", [])
         ]
+        if options.segment_callback and segments:
+            options.segment_callback(segments, 0.0, max((segment.end for segment in segments), default=0.0))
         if options.progress_callback:
             max_end = max((segment.end for segment in segments), default=0.0)
             options.progress_callback(

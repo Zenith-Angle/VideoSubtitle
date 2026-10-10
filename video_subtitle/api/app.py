@@ -56,6 +56,7 @@ def create_app(
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "X-VideoSubtitle-Token", "X-VideoSubtitle-Filename"],
+        expose_headers=["Content-Disposition"],
     )
     app.middleware("http")(require_http_session)
 

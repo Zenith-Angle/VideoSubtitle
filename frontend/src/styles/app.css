@@ -1987,7 +1987,7 @@ fieldset.service-dialog-body {
 .agent-details ol { line-height: 1.8; padding-left: 22px; }
 .agent-intervention { margin-top: 12px; font-size: 14px; line-height: 1.65; }
 .agent-intervention > p { max-width: 75ch; }
-.agent-cues { margin-top: 16px; }
+.agent-cues { margin-top: 16px; max-height: min(65vh, 720px); overflow: auto; scrollbar-gutter: stable; }
 .agent-cue { padding: 16px 0; border-top: 1px solid var(--border, #dce5df); }
 .agent-cue p { margin: 6px 0; overflow-wrap: anywhere; }
 .agent-cue textarea { display: block; box-sizing: border-box; width: 100%; min-height: 80px; padding: 12px; margin: 8px 0; font: inherit; color: inherit; background: transparent; border: 1px solid var(--border, #b4c4ba); border-radius: 8px; resize: vertical; }

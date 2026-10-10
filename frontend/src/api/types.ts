@@ -10,7 +10,7 @@ export type TaskStatus =
   | "cancelled";
 
 export type TaskKind = "video" | "audio" | "subtitle" | "batch";
-export type WorkflowMode = "single_track" | "basic" | "advanced";
+export type WorkflowMode = "direct" | "single_track" | "basic" | "advanced";
 export type ContentProfile = "general" | "jav";
 
 export interface HealthResponse {
@@ -37,7 +37,7 @@ export interface SubtitleTaskRequest {
 }
 
 export interface TaskArtifact {
-  kind: "original" | "translated";
+  kind: "original" | "translated" | "streaming";
   basename: string;
   size: number;
   download_url: string;
@@ -67,6 +67,20 @@ export interface TaskRecord {
     pending: number;
     message: string;
     events: { action: string; message: string }[];
+    roles?: string[];
+    streaming?: {
+      enabled?: boolean;
+      received_cues?: number;
+      translated_cues?: number;
+      submitted_batches?: number;
+      completed_batches?: number;
+      pending_batches?: number;
+      workers?: number;
+      artifact?: string | null;
+      first_translation_latency_seconds?: number | null;
+      elapsed_seconds?: number;
+      errors?: string[];
+    };
   };
   id: string;
   name?: string;
@@ -201,36 +215,13 @@ export interface AppConfig {
     context_cues?: number;
     instructions?: string;
     glossary?: Record<string, string>;
-    auto_refine_enabled?: boolean;
-    auto_refine_max_rounds?: number;
-    auto_refine_max_units?: number;
+    line_chars?: number;
     source_language: string;
     target_language: string;
     primary_profile: string;
     fallback_chain: string[];
-    style?: string;
     batch_size: number;
-    max_batch_chars?: number;
-    context_before?: number;
-    context_after?: number;
-    context_strategy?: string;
     scene_gap_seconds?: number;
-    max_retries?: number;
-    subtitle_planning?: {
-      enabled: boolean;
-      preprocess_enabled: boolean;
-      postprocess_enabled: boolean;
-      predictive_completion: boolean;
-      repair_threshold?: number;
-      completion_threshold?: number;
-      predictive_threshold?: number;
-      max_expansion_ratio?: number;
-      min_gap_ms?: number;
-      min_duration_ms?: number;
-      suspicious_short_duration_ms?: number;
-      max_window_cues?: number;
-      merge_candidate_gap_cues?: number;
-    };
   };
   llm_profiles: LlmProfile[];
 }

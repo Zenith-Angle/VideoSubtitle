@@ -308,7 +308,7 @@ export function TaskCreator({
             </div>
           </label>
           <p className="field-hint">
-            完整识别进度和已审校译文自动保存。中断后重新提交素材即可续作，无须重新识别已完成的内容。
+            完整识别结果和有效译文自动保存。中断后重新提交素材即可续作，无须重新识别已完成的内容。
           </p>
         </details>
       </div>
@@ -321,7 +321,7 @@ export function TaskCreator({
           </strong>
           <span>
             {config.translation.enabled
-              ? "上下文翻译 → 自动审校 → 字幕导出"
+              ? "直接翻译 → 排版 → 字幕导出"
               : "远程翻译已关闭，可在处理偏好中开启"}
           </span>
         </div>

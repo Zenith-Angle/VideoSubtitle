@@ -25,7 +25,7 @@ def test_health_config_and_models(app) -> None:
     cfg = client.get("/api/config").json()
     assert cfg["asr"]["preset"] == "large-v3"
     assert cfg["asr"]["engine"] == "faster-whisper"
-    assert cfg["workflow"]["mode"] == "single_track"
+    assert cfg["workflow"]["mode"] == "direct"
     models = client.get("/api/models").json()
     assert any(item["key"] == "large-v3-turbo" for item in models)
     assert any(item["key"] == "sensevoice-optimized" for item in models)
@@ -148,13 +148,15 @@ def test_uploaded_task_has_single_owner_and_downloadable_artifacts(app, monkeypa
     assert metadata["task_id"] == task_id
     snapshot = client.get(f"/api/tasks/{task_id}").json()
     assert {item["kind"] for item in snapshot["artifacts"]} == {"original", "translated"}
-    downloaded = client.get(f"/api/tasks/{task_id}/artifacts/translated")
+    downloaded = client.get(f"/api/tasks/{task_id}/artifacts/translated", headers={'Origin': 'http://tauri.localhost'})
     assert downloaded.status_code == 200
     assert downloaded.content == b"translated"
+    assert 'Content-Disposition' in downloaded.headers['access-control-expose-headers']
     assert client.post("/api/tasks", json={"upload_id": upload["upload_id"], "kind": "subtitle"}).status_code == 404
 
 
-def test_config_chain_api(app) -> None:
+def test_config_chain_api(app, config_manager) -> None:
+    config_manager.upsert_profile('local_ct2_nllb', {'provider': 'local_ct2', 'model_id': 'legacy-model'})
     client = authenticated_client(app)
     response = client.put("/api/config/llm/chain", json={"chain": ["deepseek_flash", "local_ct2_nllb"]})
     assert response.status_code == 400

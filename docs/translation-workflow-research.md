@@ -1,3 +1,5 @@
+> 历史记录：本文描述的流程已由 2026-10-10 的 direct 工作流替代，不再是当前执行流程。见 `docs/adr/0003-direct-subtitle-workflow.md`。
+
 # Translation workflow research and adopted design
 
 The redesign began from a concrete failure: a single untranslated fragment exhausted completion fallback and failed an otherwise recoverable long task. The attached long-form material was used as a regression corpus, not as a source of title-specific rules.

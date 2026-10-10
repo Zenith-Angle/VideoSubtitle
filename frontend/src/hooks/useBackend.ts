@@ -431,7 +431,7 @@ export function useBackend() {
           reportActionError(error);
         }
       },
-      async downloadArtifact(taskId: string, kind: "original" | "translated") {
+      async downloadArtifact(taskId: string, kind: "original" | "translated" | "streaming") {
         try {
           const { blob, filename } = await api.downloadArtifact(taskId, kind, configRef.current.backend_url);
           const href = URL.createObjectURL(blob);

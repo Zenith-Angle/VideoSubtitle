@@ -31,6 +31,7 @@ class AsrOptions:
     vad_filter: bool = True
     beam_size: int = 5
     progress_callback: Callable[[int, str, dict[str, Any] | None], None] | None = None
+    segment_callback: Callable[[list["AsrSegment"], float, float], None] | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -55,44 +56,3 @@ class AsrTranscript:
     provider: str
     model_name: str
     metadata: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class TranslationOptions:
-    """翻译 provider 的公共配置。"""
-
-    source_language: str = "auto"
-    target_language: str = "zh"
-    timeout_seconds: float = 60.0
-    batch_size: int = 16
-    extra: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class TranslationRequest:
-    """翻译批请求，ids 用于字幕行号或业务侧稳定标识。"""
-
-    texts: list[str]
-    ids: list[str] = field(default_factory=list)
-    options: TranslationOptions = field(default_factory=TranslationOptions)
-
-
-@dataclass(frozen=True)
-class TranslationResponse:
-    """翻译批响应。"""
-
-    translations: list[str]
-    provider: str
-    model: str | None = None
-    raw: Any = None
-
-
-ProviderKind = Literal[
-    "local_ct2",
-    "ollama",
-    "openai_compatible",
-    "openai-completions",
-    "google",
-    "microsoft",
-    "mymemory",
-]

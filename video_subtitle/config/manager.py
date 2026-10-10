@@ -17,27 +17,6 @@ from .workflows import DEEPSEEK_PROFILE_ID, WORKFLOW_MODES, normalize_workflow_m
 
 
 LEGACY_AUTOMATIC_TRANSLATION_CHAIN = ["deepseek_flash", "local_ct2_nllb"]
-LEGACY_AUTOMATIC_TRANSLATION_TUNING = {
-    "style": "natural_subtitle",
-    "batch_size": 512,
-    "max_batch_chars": 0,
-    "context_before": 24,
-    "context_after": 6,
-    "max_retries": 3,
-    "concurrency": 1,
-    "context_strategy": "partial",
-}
-CONSERVATIVE_TRANSLATION_TUNING = {
-    "style": "faithful",
-    "batch_size": 24,
-    "max_batch_chars": 0,
-    "context_before": 0,
-    "context_after": 0,
-    "scene_gap_seconds": 30.0,
-    "max_retries": 2,
-    "concurrency": 1,
-    "context_strategy": "off",
-}
 REMOTE_PROVIDERS = {"openai-compatible", "openai_compatible", "openai-completions"}
 ENV_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 REMOTE_LONG_DOCUMENT_DEFAULTS = {
@@ -67,17 +46,8 @@ def _migrate_legacy_quality_fallback(config: dict[str, Any]) -> dict[str, Any]:
         and translation.get("fallback_chain") == ["local_ct2_nllb"]
     ):
         translation["fallback_chain"] = []
-    if (
-        isinstance(translation, dict)
-        and "scene_gap_seconds" not in translation
-        and translation.get("primary_profile") == "deepseek_flash"
-        and not translation.get("translation_profile")
-        and all(
-            translation.get(key) == value
-            for key, value in LEGACY_AUTOMATIC_TRANSLATION_TUNING.items()
-        )
-    ):
-        translation.update(CONSERVATIVE_TRANSLATION_TUNING)
+    if isinstance(translation, dict) and translation.get("batch_size") == 512:
+        translation["batch_size"] = 24
     return migrated
 
 
@@ -105,13 +75,16 @@ def _is_deepseek_profile(profile: object) -> bool:
 
 def _normalize_deepseek_profile(profile: object, fallback: dict[str, Any]) -> dict[str, Any]:
     normalized = copy.deepcopy(profile) if isinstance(profile, dict) else {}
-    fallback_model = str(fallback.get("model_id") or "deepseek-v4.1-flash-expires-on-0910")
+    fallback_model = str(fallback.get("model_id") or "deepseek-flash")
     model = str(normalized.get("model_id") or normalized.get("model") or "").strip()
     if not model:
         model = fallback_model
     base_url = str(normalized.get("base_url") or "").strip()
     if not base_url:
         base_url = str(fallback.get("base_url") or "https://api.deepseek.com")
+    # This named model expired in September; preserve custom endpoints/models.
+    if model == "deepseek-v4.1-flash-expires-on-0910" and base_url.rstrip("/") in {"https://api.deepseek.com", "https://api.deepseek.com/v1"}:
+        model = "deepseek-flash"
     normalized.pop("model", None)
     normalized.update(
         {
@@ -150,17 +123,19 @@ def _migrate_existing_config(config: dict[str, Any], default: dict[str, Any]) ->
         changed = True
     workflow = migrated.get("workflow")
     raw_mode = workflow.get("mode") if isinstance(workflow, dict) else None
-    if raw_mode != "single_track":
-        migrated["workflow"] = {"mode": "single_track"}
+    if raw_mode != "direct":
+        migrated["workflow"] = {"mode": "direct"}
         changed = True
-    pipeline = migrated.get("json_pipeline")
-    if not isinstance(pipeline, dict):
-        pipeline = {}
-        migrated["json_pipeline"] = pipeline
-    if pipeline.get("mode") != "single_track" or pipeline.get("correction_enabled") is not True or "tracks" in pipeline:
-        pipeline.update(mode="single_track", correction_enabled=True)
-        pipeline.pop("tracks", None)
+    if "json_pipeline" in migrated:
+        migrated.pop("json_pipeline")
         changed = True
+    translation = migrated.get("translation", {})
+    retained = set(default.get("translation", {}))
+    if isinstance(translation, dict):
+        for key in list(translation):
+            if key not in retained:
+                translation.pop(key)
+                changed = True
 
     llm = migrated.setdefault("llm", {})
     if not isinstance(llm, dict):
@@ -282,9 +257,12 @@ class ConfigManager:
         )
         workflow = normalized.setdefault("workflow", {})
         workflow["mode"] = normalize_workflow_mode(workflow.get("mode"), default="basic")
-        pipeline = normalized.setdefault("json_pipeline", {})
-        pipeline.pop("tracks", None)
-        pipeline.update(mode="single_track", correction_enabled=True)
+        normalized.pop("json_pipeline", None)
+        translation = normalized.setdefault("translation", {})
+        retained = set(default.get("translation", {}))
+        for key in list(translation):
+            if key not in retained:
+                translation.pop(key)
         return normalized
 
     @staticmethod
@@ -366,15 +344,10 @@ class ConfigManager:
         context = quality.get("context_cues", 4)
         if isinstance(context, bool) or not isinstance(context, int) or not 0 <= context <= 20:
             raise ValueError("上下文字幕条数必须是 0 到 20 的整数")
-        auto_refine = quality.get("auto_refine_enabled", True)
-        refine_rounds = quality.get("auto_refine_max_rounds", 2)
-        refine_units = quality.get("auto_refine_max_units", 48)
-        if not isinstance(auto_refine, bool):
-            raise ValueError("自动打磨开关必须是布尔值")
-        if isinstance(refine_rounds, bool) or not isinstance(refine_rounds, int) or not 0 <= refine_rounds <= 4:
-            raise ValueError("自动打磨轮数必须是 0 到 4 的整数")
-        if isinstance(refine_units, bool) or not isinstance(refine_units, int) or not 1 <= refine_units <= 200:
-            raise ValueError("自动打磨候选数必须是 1 到 200 的整数")
+        for name, lower, upper, fallback in (("batch_size", 1, 80, 24), ("line_chars", 8, 80, 22), ("batch_file_concurrency", 1, 8, 1)):
+            value = quality.get(name, fallback)
+            if type(value) is not int or not lower <= value <= upper:
+                raise ValueError(f"{name} 必须是 {lower} 到 {upper} 的整数")
         instructions = quality.get("instructions", "")
         glossary = quality.get("glossary", {})
         if not isinstance(instructions, str) or len(instructions) > 8000:
@@ -415,7 +388,7 @@ class ConfigManager:
         with self._lock:
             workflow = patch.get("workflow")
             if isinstance(workflow, dict) and "mode" in workflow and workflow["mode"] not in WORKFLOW_MODES:
-                raise ValueError("workflow.mode 必须是 single_track（兼容 basic / advanced）")
+                raise ValueError("workflow.mode 必须是 direct（兼容旧模式）")
             patch = _migrate_legacy_quality_fallback(patch)
             merged = _deep_merge(self._config, patch)
             if isinstance(patch.get("translation"), dict) and "glossary" in patch["translation"]:

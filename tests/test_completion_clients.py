@@ -336,3 +336,17 @@ def test_unavailable_fallback_does_not_hide_repairable_primary_output():
     with pytest.raises(ProviderUnavailableError) as error:
         FallbackCompletionClient([Offline()]).complete("translate")
     assert not isinstance(error.value, CompletionRetryableError)
+def test_completion_response_exposes_safe_reasoning_metadata_without_text():
+    response = CompletionResponse(
+        '{"ok":true}',
+        "remote",
+        "model",
+        {"choices": [{"message": {"content": '{"ok":true}', "reasoning_content": "private decision"}}]},
+        "stop",
+    )
+
+    metadata = response.reasoning_metadata()
+
+    assert metadata["available"] is True
+    assert metadata["characters"] == len("private decision")
+    assert "private decision" not in metadata

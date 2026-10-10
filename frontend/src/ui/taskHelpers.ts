@@ -100,7 +100,7 @@ export function resolveAsrPreset(config: AppConfig) {
 }
 
 export function normalizeWorkflowMode(value?: string): WorkflowMode {
-  return "single_track";
+  return "direct";
 }
 
 export function workflowModeLabel(value?: string): string {

@@ -26,11 +26,13 @@ class ASRService:
         audio_path: Path,
         progress_callback=None,
         asr_config_override: dict | None = None,
+        segment_callback=None,
     ) -> list[SubtitleSegment]:
         transcript = self.transcribe_transcript(
             audio_path,
             progress_callback,
             asr_config_override=asr_config_override,
+            segment_callback=segment_callback,
         )
         asr_config = {**self.config.get().get("asr", {}), **(asr_config_override or {})}
         language = transcript.language or asr_config.get("language") or "auto"
@@ -78,6 +80,7 @@ class ASRService:
         audio_path: Path,
         progress_callback=None,
         asr_config_override: dict | None = None,
+        segment_callback=None,
     ) -> AsrTranscript:
         """Run the selected preset once while retaining provider metadata."""
 
@@ -116,6 +119,7 @@ class ASRService:
                     vad_filter=bool(asr_config.get("vad_filter", True)),
                     beam_size=int(asr_config.get("beam_size", 5)),
                     progress_callback=progress_callback,
+                    segment_callback=segment_callback,
                     extra=extra,
                 ),
             )

@@ -18,39 +18,27 @@ def test_default_config_uses_project_models(config_manager: ConfigManager) -> No
     assert cfg["asr"]["engine"] == "faster-whisper"
     assert cfg["asr"]["model"] == "large-v3"
     assert cfg["asr"]["language"] == "auto"
-    assert cfg["workflow"]["mode"] == "single_track"
+    assert cfg["workflow"]["mode"] == "direct"
     assert cfg["llm"]["fallback_chain"] == ["deepseek_flash"]
-    assert set(cfg["llm"]["profiles"]) == {"deepseek_flash", "local_ct2_nllb"}
+    assert set(cfg["llm"]["profiles"]) == {"deepseek_flash"}
     assert cfg["llm"]["profiles"]["deepseek_flash"]["provider"] == "openai-completions"
     assert cfg["llm"]["profiles"]["deepseek_flash"]["api"] == "openai-completions"
     assert cfg["llm"]["profiles"]["deepseek_flash"]["thinking"] == "disabled"
     assert cfg["translation"]["enabled"] is True
-    assert cfg["translation"]["segmentation_mode"] == "basic"
-    assert cfg["translation"]["style"] == "natural_subtitle"
     assert cfg["translation"]["batch_size"] == 24
-    assert cfg["translation"]["context_before"] == 0
-    assert cfg["translation"]["context_after"] == 0
-    assert cfg["translation"]["context_strategy"] == "off"
-    assert cfg["translation"]["scene_gap_seconds"] == 30.0
-    assert cfg["translation"]["auto_refine_enabled"] is True
-    assert cfg["translation"]["auto_refine_max_rounds"] == 2
-    assert cfg["translation"]["auto_refine_max_units"] == 48
-    planning = cfg["translation"]["subtitle_planning"]
-    assert planning["enabled"] is False
-    assert planning["preprocess_enabled"] is False
-    assert planning["postprocess_enabled"] is False
-    assert planning["predictive_completion"] is False
+    assert cfg["translation"]["context_cues"] == 4
+    assert cfg["translation"]["line_chars"] == 22
+    assert "json_pipeline" not in cfg
+    assert "auto_refine_enabled" not in cfg["translation"]
+    assert "streaming_enabled" not in cfg["translation"]
 
 
 @pytest.mark.parametrize("patch", [
-    {"auto_refine_enabled": "yes"},
-    {"auto_refine_max_rounds": True},
-    {"auto_refine_max_rounds": 5},
-    {"auto_refine_max_units": 0},
-    {"auto_refine_max_units": 201},
+    {"batch_size": True}, {"batch_size": 0}, {"batch_size": 81},
+    {"line_chars": 0}, {"line_chars": 81}, {"context_cues": 21},
 ])
-def test_auto_refine_limits_are_validated(config_manager: ConfigManager, patch: dict) -> None:
-    with pytest.raises(ValueError, match="自动打磨"):
+def test_direct_translation_limits_are_validated(config_manager: ConfigManager, patch: dict) -> None:
+    with pytest.raises(ValueError, match="必须"):
         config_manager.update({"translation": patch})
 
 
@@ -148,7 +136,7 @@ def test_legacy_default_nllb_fallback_is_removed_on_load(tmp_path) -> None:
 
     assert cfg["llm"]["fallback_chain"] == ["deepseek_flash"]
     assert cfg["translation"]["fallback_chain"] == []
-    assert cfg["workflow"]["mode"] == "single_track"
+    assert cfg["workflow"]["mode"] == "direct"
 
 
 def test_existing_empty_config_migrates_to_basic_and_persists(tmp_path) -> None:
@@ -157,8 +145,8 @@ def test_existing_empty_config_migrates_to_basic_and_persists(tmp_path) -> None:
 
     cfg = ConfigManager(AppPaths(app_root=tmp_path, config_file=config_file)).get()
 
-    assert cfg["workflow"]["mode"] == "single_track"
-    assert json.loads(config_file.read_text(encoding="utf-8"))["workflow"]["mode"] == "single_track"
+    assert cfg["workflow"]["mode"] == "direct"
+    assert json.loads(config_file.read_text(encoding="utf-8"))["workflow"]["mode"] == "direct"
 
 
 def test_update_without_workflow_keeps_current_mode(config_manager) -> None:
@@ -166,11 +154,11 @@ def test_update_without_workflow_keeps_current_mode(config_manager) -> None:
 
     cfg = config_manager.update({"translation": {"target_language": "zh"}})
 
-    assert cfg["workflow"]["mode"] == "single_track"
+    assert cfg["workflow"]["mode"] == "direct"
 
 
 def test_update_rejects_invalid_workflow_mode(config_manager) -> None:
-    with pytest.raises(ValueError, match="single_track"):
+    with pytest.raises(ValueError, match="direct"):
         config_manager.update({"workflow": {"mode": "experimental"}})
 
 
@@ -363,127 +351,23 @@ def test_remote_profile_rejects_invalid_long_document_limits(config_manager: Con
     assert config_manager.get() == before
 
 
-def test_legacy_automatic_translation_tuning_is_migrated(tmp_path) -> None:
-    config_file = tmp_path / "config.json"
-    config_file.write_text(
-        json.dumps(
-            {
-                "translation": {
-                    "primary_profile": "deepseek_flash",
-                    "style": "natural_subtitle",
-                    "batch_size": 512,
-                    "max_batch_chars": 0,
-                    "context_before": 24,
-                    "context_after": 6,
-                    "max_retries": 3,
-                    "concurrency": 1,
-                    "context_strategy": "partial",
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    cfg = ConfigManager(AppPaths(app_root=tmp_path, config_file=config_file)).get()
-    translation = cfg["translation"]
-
-    assert translation["style"] == "faithful"
-    assert translation["batch_size"] == 24
-    assert translation["context_before"] == 0
-    assert translation["context_after"] == 0
-    assert translation["max_retries"] == 2
-    assert translation["context_strategy"] == "off"
-    assert translation["scene_gap_seconds"] == 30.0
-
-
-def test_custom_translation_tuning_is_not_migrated(tmp_path) -> None:
-    config_file = tmp_path / "config.json"
-    config_file.write_text(
-        json.dumps(
-            {
-                "translation": {
-                    "style": "natural_subtitle",
-                    "batch_size": 64,
-                    "max_batch_chars": 0,
-                    "context_before": 24,
-                    "context_after": 6,
-                    "max_retries": 3,
-                    "concurrency": 1,
-                    "context_strategy": "partial",
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    translation = ConfigManager(
-        AppPaths(app_root=tmp_path, config_file=config_file)
-    ).get()["translation"]
-
-    assert translation["batch_size"] == 64
-    assert translation["style"] == "natural_subtitle"
-    assert translation["context_strategy"] == "partial"
-
-
-def test_legacy_tuning_for_custom_profile_is_not_migrated(tmp_path) -> None:
-    config_file = tmp_path / "config.json"
-    legacy = {
-        "style": "natural_subtitle",
-        "batch_size": 512,
-        "max_batch_chars": 0,
-        "context_before": 24,
-        "context_after": 6,
-        "max_retries": 3,
-        "concurrency": 1,
-        "context_strategy": "partial",
-        "primary_profile": "custom_local",
-    }
-    config_file.write_text(json.dumps({"translation": legacy}), encoding="utf-8")
-
-    translation = ConfigManager(
-        AppPaths(app_root=tmp_path, config_file=config_file)
-    ).get()["translation"]
-
-    assert translation["batch_size"] == 512
-    assert translation["primary_profile"] == "custom_local"
-    assert translation["batch_size"] == 512
-    assert translation["context_before"] == 24
-
-
-def test_update_applies_same_legacy_tuning_migration_as_disk_load(config_manager) -> None:
-    cfg = config_manager.update(
-        {
-            "translation": {
-                "style": "natural_subtitle",
-                "batch_size": 512,
-                "max_batch_chars": 0,
-                "context_before": 24,
-                "context_after": 6,
-                "max_retries": 3,
-                "concurrency": 1,
-                "context_strategy": "partial",
-                "primary_profile": "deepseek_flash",
-            }
-        }
-    )
-
-    assert cfg["translation"]["style"] == "faithful"
-    assert cfg["translation"]["batch_size"] == 24
-    assert cfg["translation"]["scene_gap_seconds"] == 30.0
-
-
 @pytest.mark.parametrize("mode", ["basic", "advanced", "single_track"])
-def test_legacy_pipeline_settings_normalize_to_one_workflow(config_manager, mode):
-    saved = config_manager.update({"workflow": {"mode": mode}, "json_pipeline": {"mode": mode, "correction_enabled": False, "tracks": ["old"]}})
-    assert saved["workflow"]["mode"] == saved["json_pipeline"]["mode"] == "single_track"
-    assert saved["json_pipeline"]["correction_enabled"] is True
-    assert "tracks" not in saved["json_pipeline"]
-    legacy = dict(saved)
-    legacy["workflow"] = {"mode": mode}
-    legacy["json_pipeline"] = {"mode": "basic", "correction_enabled": False, "tracks": ["old"]}
-    config_manager.paths.config_file.write_text(json.dumps(legacy), encoding="utf-8")
-    config_manager.reload()
-    persisted = json.loads(config_manager.paths.config_file.read_text(encoding="utf-8"))
-    assert persisted["workflow"]["mode"] == persisted["json_pipeline"]["mode"] == "single_track"
-    assert persisted["llm"]["profiles"] == saved["llm"]["profiles"]
-    assert "tracks" not in persisted["json_pipeline"]
+def test_legacy_config_retires_old_workflow_without_losing_auth_or_user_instructions(tmp_path, mode):
+    config_file = tmp_path / "config.json"
+    original = {"workflow": {"mode": mode}, "json_pipeline": {"correction_enabled": True},
+                "translation": {"batch_size": 512, "instructions": "user wording", "auto_refine_enabled": True,
+                                "streaming_enabled": True, "glossary": {"term": "value"}},
+                "llm": {"profiles": {"custom": {"provider": "openai-completions", "model_id": "custom",
+                         "api_key": "test-secret", "base_url": "https://example.com"}}, "fallback_chain": ["custom"]}}
+    config_file.write_text(json.dumps(original), encoding="utf-8")
+    cfg = ConfigManager(AppPaths(app_root=tmp_path, config_file=config_file)).get()
+    assert cfg["workflow"]["mode"] == "direct"
+    assert "json_pipeline" not in cfg
+    assert "auto_refine_enabled" not in cfg["translation"]
+    assert "streaming_enabled" not in cfg["translation"]
+    assert cfg["translation"]["batch_size"] == 24
+    assert cfg["translation"]["instructions"] == "user wording"
+    assert cfg["translation"]["glossary"] == {"term": "value"}
+    assert cfg["llm"]["profiles"]["custom"]["api_key"] == "test-secret"
+    assert cfg["llm"]["fallback_chain"] == ["custom"]
+    assert config_file.with_suffix(".pre-v2.bak").is_file()

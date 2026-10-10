@@ -4,8 +4,6 @@ pydantic>=2.7
 httpx>=0.27
 faster-whisper>=1.0
 ctranslate2>=4.3
-transformers>=4.41
-sentencepiece>=0.2
 
 # Default single-track ASR provider
 funasr>=1.1

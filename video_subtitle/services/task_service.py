@@ -4,9 +4,7 @@ from video_subtitle.utils.file_utils import atomic_write_text
 
 import logging
 import copy
-import hashlib
 import json
-import inspect
 import threading
 import time
 import uuid
@@ -19,43 +17,13 @@ from video_subtitle.config.content_profiles import normalize_content_profile
 from video_subtitle.config.workflows import DEEPSEEK_PROFILE_ID, normalize_workflow_mode, workflow_config_patch
 from video_subtitle.domain.enums import InputType, TaskStage, TaskStatus
 from video_subtitle.domain.interfaces import TaskCallbacks
-from video_subtitle.domain.models import SubtitleSegment, TaskProgress, TaskResult
+from video_subtitle.domain.models import TaskProgress, TaskResult
 from video_subtitle.infra.model_assets import asr_config_for_preset, resolve_asr_preset
-from video_subtitle.services.advanced_pipeline_service import (
-    JsonSubtitlePipelineService,
-    document_from_segments,
-    parse_document,
-    document_json,
-)
-from video_subtitle.services.asr_service import ASRService
-from video_subtitle.services.audio_service import AudioService
-from video_subtitle.services.subtitle_service import SubtitleService
+from video_subtitle.services.media_pipeline import TaskService
+from video_subtitle.config.snapshot import TaskConfigSnapshot as _TaskConfigView
 from video_subtitle.infra.errors import TranslationInterrupted, AgentNeedsAttention
-from video_subtitle.services.artifact_service import (
-    FinalSubtitlePublisher,
-    OutputLayout,
-    OutputReservation,
-    build_output_layout,
-)
 from video_subtitle.services.upload_service import UploadStore
-from video_subtitle.utils.file_utils import (
-    chinese_srt_path,
-    language_suffix,
-    normalize_subtitle_stem,
-    original_srt_path,
-)
-
-
 logger = logging.getLogger(__name__)
-
-
-def _merge_config(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
-    for key, value in patch.items():
-        if isinstance(value, dict) and isinstance(base.get(key), dict):
-            _merge_config(base[key], value)
-        elif value is not None:
-            base[key] = copy.deepcopy(value)
-    return base
 
 
 def _quality_first_asr_selection(
@@ -91,32 +59,6 @@ def _quality_first_asr_selection(
     )
 
 
-class _TaskConfigView:
-    """Read-only config facade applying one task's immutable effective patch."""
-
-    def __init__(self, base: ConfigManager, patch: dict[str, Any]):
-        self._base = base
-        self._snapshot = _merge_config(base.get(), copy.deepcopy(patch))
-
-    def get(self) -> dict[str, Any]:
-        return copy.deepcopy(self._snapshot)
-
-    def model_dir(self) -> Path:
-        return ConfigManager.model_dir(self)
-
-    def cache_dir(self) -> Path:
-        return ConfigManager.cache_dir(self)
-
-    def ffmpeg_path(self) -> str:
-        return ConfigManager.ffmpeg_path(self)
-
-    def ffprobe_path(self) -> str:
-        return ConfigManager.ffprobe_path(self)
-
-    def __getattr__(self, name: str):
-        return getattr(self._base, name)
-
-
 def _coerce_seconds(value: object) -> float | None:
     """把 provider 上报的时间进度归一为秒，非法值不污染任务状态。"""
 
@@ -146,7 +88,7 @@ class ManagedTask(TaskCallbacks):
     target_language: str = "zh"
     translation_profile: str | None = None
     fallback_chain: list[str] = field(default_factory=list)
-    workflow_mode: str = "single_track"
+    workflow_mode: str = "direct"
     content_profile: str = "general"
     config_snapshot: dict[str, Any] = field(default_factory=dict)
     upload_id: str | None = None
@@ -262,7 +204,7 @@ class ManagedTask(TaskCallbacks):
 
     def on_agent_update(self, summary: dict) -> None:
         with self._state_lock:
-            self.agent = copy.deepcopy(summary)
+            self.agent = {**self.agent, **copy.deepcopy(summary)}
         self._append_message({"type": "agent", "data": summary})
         if self._persist:
             self._persist(self)
@@ -367,533 +309,6 @@ class ManagedTask(TaskCallbacks):
             return True
 
 
-class TaskService:
-    def __init__(self, config: ConfigManager, task_config_patch: dict[str, Any] | None = None):
-        self.config = config
-        self.task_config_patch = copy.deepcopy(task_config_patch or {})
-        self.asr_config_override = self.task_config_patch.get("asr")
-        translation_patch = self.task_config_patch.get("translation") or {}
-        self.target_language = str(translation_patch.get("target_language") or "zh")
-        self.output_dir = Path(self.task_config_patch["output_dir"]) if self.task_config_patch.get("output_dir") else None
-        self._translation_config = _TaskConfigView(config, self.task_config_patch)
-        self.audio = AudioService(self._translation_config)
-        self.asr = ASRService(self._translation_config)
-        self.subtitle = SubtitleService()
-        self.target_language = str(self._translation_config.get().get("translation", {}).get("target_language") or "zh")
-        self.workflow_mode = normalize_workflow_mode(
-            self._translation_config.get().get("workflow", {}).get("mode"),
-            default="basic",
-        )
-        self.content_profile = normalize_content_profile(self.task_config_patch.get("content_profile"))
-        self.json_pipeline: JsonSubtitlePipelineService | None = None
-        if self._translation_enabled():
-            pipeline_config = copy.deepcopy(
-                self._translation_config.get().get("json_pipeline", {})
-            )
-            self.json_pipeline = JsonSubtitlePipelineService(
-                self._translation_config,
-                pipeline_config,
-            )
-        self._selected_asr_identity: str | None = None
-        self._selected_translation_identity: str | None = None
-        self._output_layout: OutputLayout | None = None
-        self._publisher = FinalSubtitlePublisher()
-
-    def _prepare_output_layout(self, source_path: Path, callbacks: TaskCallbacks) -> OutputLayout:
-        """Create the retained per-source run tree before writing any artifact."""
-
-        task_id = getattr(callbacks, "task_id", None)
-        managed_output = self.output_dir if self.task_config_patch.get("upload_id") else None
-        layout = build_output_layout(
-            source_path,
-            output_dir=self.output_dir,
-            task_id=str(task_id) if task_id else None,
-            managed_output_dir=managed_output,
-        )
-        layout.ensure()
-        self._output_layout = layout
-        return layout
-
-    def _layout_for(self, source_path: Path, callbacks: TaskCallbacks) -> OutputLayout:
-        if self._output_layout is None or self._output_layout.source_path != Path(source_path).expanduser().resolve(strict=False):
-            return self._prepare_output_layout(source_path, callbacks)
-        return self._output_layout
-
-    def _final_output_target(self, source_path: Path, input_type: str) -> Path:
-        # Only browser uploads may publish under the managed output root. A
-        # local explicit output_dir selects temporary storage, never the final
-        # subtitle destination.
-        target_dir = self.output_dir if self.task_config_patch.get("upload_id") else source_path.parent
-        return chinese_srt_path(
-            source_path,
-            input_type,
-            output_dir=target_dir,
-            target_language=self.target_language,
-        )
-
-    def _publish_translation(
-        self,
-        staging_path: Path,
-        source_path: Path,
-        input_type: str,
-        callbacks: TaskCallbacks,
-    ) -> Path:
-        self._pause_gate(callbacks)
-        layout = self._layout_for(source_path, callbacks)
-        target = self._final_output_target(source_path, input_type)
-        return self._publisher.publish(
-            staging_path,
-            source_path=source_path,
-            target_path=target,
-            publish_dir=layout.publish_dir,
-            task_id=getattr(callbacks, "task_id", None),
-        )
-
-    def _selected_asr_model(self) -> str | None:
-        if self._selected_asr_identity:
-            return self._selected_asr_identity
-        selected = getattr(self.asr, "last_model", None)
-        if selected:
-            return str(selected)
-        cfg = self._translation_config.get()
-        asr = {**cfg.get("asr", {}), **(self.asr_config_override or {})}
-        try:
-            preset = resolve_asr_preset(
-                asr.get("preset") or asr.get("asr_preset"),
-                engine=asr.get("engine"),
-                model=asr.get("model"),
-            )
-            return str(preset.model_name)
-        except Exception:
-            return str(asr.get("model") or asr.get("preset") or "") or None
-
-    def _selected_translation_model(self) -> str | None:
-        if self._selected_translation_identity:
-            return self._selected_translation_identity
-        return None
-
-    def _write_text_artifact(
-        self,
-        preferred: Path,
-        text: str,
-        *,
-        role: str,
-        selected_model: str | None,
-        source_path: Path,
-        callbacks: TaskCallbacks,
-    ) -> Path:
-        reservation = OutputReservation.reserve(
-            preferred,
-            selected_model=selected_model,
-            role=role,
-            source=source_path,
-            task=getattr(callbacks, "task_id", None),
-        )
-        try:
-            return reservation.commit_text(text)
-        except Exception:
-            reservation.abort()
-            raise
-
-    def _write_srt(
-        self,
-        preferred: Path,
-        segments: list[SubtitleSegment],
-        *,
-        translated: bool,
-        role: str,
-        selected_model: str | None,
-        source_path: Path,
-        callbacks: TaskCallbacks,
-    ) -> Path:
-        task_id = getattr(callbacks, "task_id", None)
-        reservation = OutputReservation.reserve(
-            preferred,
-            selected_model=selected_model,
-            role=role,
-            source=source_path,
-            task=task_id,
-        )
-        try:
-            text = self.subtitle.to_srt(segments, translated=translated)
-            return reservation.commit_text(text)
-        except Exception:
-            reservation.abort()
-            raise
-
-    def _pause_gate(self, callbacks: TaskCallbacks) -> None:
-        gate = getattr(callbacks, "wait_if_paused", None)
-        if gate:
-            gate()
-            return
-        while callbacks.should_pause():
-            if callbacks.should_stop():
-                raise TranslationInterrupted("任务已取消")
-            time.sleep(0.05)
-        if callbacks.should_stop():
-            raise TranslationInterrupted("任务已取消")
-
-    def _prepare_audio(self, media_path: Path, input_type: str, callbacks: TaskCallbacks) -> Path:
-        method = self.audio.prepare_audio if input_type == "audio" else self.audio.extract_audio
-        progress = lambda pct, detail: callbacks.on_progress(15, pct, detail)
-        kwargs = {"progress_callback": progress}
-        if "should_stop" in inspect.signature(method).parameters:
-            kwargs["should_stop"] = callbacks.should_stop
-        return method(media_path, **kwargs)
-
-    def _translation_enabled(self) -> bool:
-        """读取全局翻译开关；旧配置缺少该字段时保持默认翻译行为。"""
-
-        return bool(self._translation_config.get().get("translation", {}).get("enabled", True))
-
-    def _arrange_segments(self, segments: list[SubtitleSegment]) -> list[SubtitleSegment]:
-        return self.subtitle.basic_segments(segments)
-
-    def run_video(
-        self,
-        video_path: Path,
-        glossary: dict[str, str] | None,
-        callbacks: TaskCallbacks,
-    ) -> TaskResult:
-        return self._run_media(video_path, "video", glossary, callbacks)
-
-    def run_audio(
-        self,
-        audio_path: Path,
-        glossary: dict[str, str] | None,
-        callbacks: TaskCallbacks,
-    ) -> TaskResult:
-        return self._run_media(audio_path, "audio", glossary, callbacks)
-
-    def _run_media(
-        self,
-        media_path: Path,
-        input_type: str,
-        glossary: dict[str, str] | None,
-        callbacks: TaskCallbacks,
-    ) -> TaskResult:
-        started = time.monotonic()
-        self._pause_gate(callbacks)
-        self._prepare_output_layout(media_path, callbacks)
-        if self._translation_enabled():
-            if self.json_pipeline is None:
-                raise RuntimeError("字幕 JSON 翻译管线未初始化")
-            self.json_pipeline.ensure_available()
-        audio_path = None
-        try:
-            self._pause_gate(callbacks)
-            callbacks.on_stage(TaskStage.TRANSCRIBING, "正在识别对白")
-
-            def report_asr_progress(pct: int, detail: str, extra: dict | None = None) -> None:
-                self._pause_gate(callbacks)
-                callbacks.on_progress(15 + round(30 * max(0, min(100, pct)) / 100), pct, detail, extra)
-
-            layout = self._layout_for(media_path, callbacks)
-            with media_path.open("rb") as handle:
-                source_hash = hashlib.file_digest(handle, "sha256").hexdigest()
-            speech_identity = json.dumps(["word-timed-speech-v3", source_hash,
-                self._translation_config.get().get("asr", {})], sort_keys=True, default=str)
-            speech_key = hashlib.sha256(speech_identity.encode()).hexdigest()
-            speech_cache = layout.publish_dir.parent / "speech-cache" / (speech_key + ".json")
-            segments = None
-            if speech_cache.is_file():
-                try:
-                    cached = json.loads(speech_cache.read_text(encoding="utf-8"))
-                    _, restored = parse_document(cached["document"], language=cached["language"])
-                    payload_hash = hashlib.sha256(document_json(cached["document"]).encode()).hexdigest()
-                    if payload_hash == cached["document_sha256"]:
-                        segments = list(restored)
-                        callbacks.on_progress(45, 100, "已恢复完整识别进度", {"total_segments": len(segments)})
-                except (OSError, ValueError, KeyError, TypeError):
-                    logger.warning("ASR checkpoint failed validation; recognizing the full source again")
-            if segments is None:
-                callbacks.on_stage(TaskStage.EXTRACTING_AUDIO, "正在准备音频")
-                audio_path = self._prepare_audio(media_path, input_type, callbacks)
-                callbacks.on_stage(TaskStage.TRANSCRIBING, "正在识别对白")
-                segments = self.asr.transcribe(audio_path, report_asr_progress,
-                                               asr_config_override=self.asr_config_override)
-                self._pause_gate(callbacks)
-                segments = self._arrange_segments(segments)
-                document = document_from_segments(segments)
-                speech_cache.parent.mkdir(parents=True, exist_ok=True)
-                atomic_write_text(speech_cache, json.dumps({"document": document,
-                    "language": segments[0].language if segments else "auto",
-                    "document_sha256": hashlib.sha256(document_json(document).encode()).hexdigest()}, ensure_ascii=False))
-            language = segments[0].language if segments else "auto"
-            layout = self._layout_for(media_path, callbacks)
-            original_path = original_srt_path(media_path, language, output_dir=layout.run_dir)
-            callbacks.on_stage(TaskStage.WRITING_ORIGINAL, "正在写入原文字幕")
-            original_path = self._write_srt(
-                original_path,
-                segments,
-                translated=False,
-                role="original",
-                selected_model=self._selected_asr_model(),
-                source_path=media_path,
-                callbacks=callbacks,
-            )
-
-            def recheck_cues(cues):
-                nonlocal audio_path
-                if audio_path is None:
-                    callbacks.on_stage(TaskStage.EXTRACTING_AUDIO, "正在准备局部复听音频")
-                    audio_path = self._prepare_audio(media_path, input_type, callbacks)
-                    callbacks.on_stage(TaskStage.TRANSLATING, "正在复听疑点对白")
-                return self._recheck_audio(audio_path, cues, language, callbacks)
-
-            result = self._translate_source_document(
-                segments,
-                media_path,
-                input_type,
-                language,
-                glossary,
-                callbacks,
-                started,
-                original_path,
-                recheck_audio=recheck_cues,
-            )
-            return result
-        finally:
-            self.asr.release_all()
-            if audio_path and not self._translation_config.get().get("paths", {}).get("keep_temp_audio") and audio_path.exists():
-                audio_path.unlink(missing_ok=True)
-
-    def run_subtitle(
-        self,
-        subtitle_path: Path,
-        source_lang: str | None,
-        glossary: dict[str, str] | None,
-        callbacks: TaskCallbacks,
-    ) -> TaskResult:
-        started = time.monotonic()
-        layout = self._prepare_output_layout(subtitle_path, callbacks)
-        self._pause_gate(callbacks)
-        callbacks.on_stage(TaskStage.POST_PROCESSING, "正在解析并整理字幕文件")
-        segments = self.subtitle.parse_srt(subtitle_path, source_lang)
-        original_count = len(segments)
-        segments = self._arrange_segments(segments)
-        language = segments[0].language if segments else source_lang or "auto"
-        cleaned_path = layout.run_dir / f"{normalize_subtitle_stem(subtitle_path.stem)}{language_suffix(language)}.srt"
-        callbacks.on_stage(TaskStage.WRITING_ORIGINAL, "正在写入整理后的原文字幕")
-        cleaned_path = self._write_srt(
-            cleaned_path,
-            segments,
-            translated=False,
-            role="original",
-            selected_model=self._selected_translation_model(),
-            source_path=subtitle_path,
-            callbacks=callbacks,
-        )
-        callbacks.on_progress(
-            45,
-            100,
-            f"字幕整理完成：{original_count} 条 -> {len(segments)} 条",
-            {"total_segments": len(segments)},
-        )
-        self._pause_gate(callbacks)
-        return self._translate_source_document(
-            segments,
-            subtitle_path,
-            "subtitle",
-            language,
-            glossary,
-            callbacks,
-            started,
-            cleaned_path,
-        )
-
-    def _recheck_audio(self, audio_path: Path, cues, source_lang: str, callbacks):
-        """Re-listen only to requested cue intervals using the same local model and audio track."""
-        import soundfile as sf
-        import tempfile
-        restored = {}
-        with sf.SoundFile(str(audio_path)) as audio:
-            for cue in cues[:6]:
-                self._pause_gate(callbacks)
-                start = max(0, cue["start_ms"] / 1000 - 2)
-                end = min(len(audio) / audio.samplerate, cue["end_ms"] / 1000 + 2)
-                if end - start > 30:
-                    continue
-                audio.seek(int(start * audio.samplerate))
-                samples = audio.read(int((end - start) * audio.samplerate), dtype="float32")
-                with tempfile.TemporaryDirectory(prefix="videosubtitle-relisten-") as directory:
-                    clip = Path(directory) / "cue.wav"
-                    sf.write(str(clip), samples, audio.samplerate)
-                    transcript = self.asr.transcribe_transcript(clip,
-                        asr_config_override={**(self.asr_config_override or {}), "language": source_lang})
-                    words = [word for segment in transcript.segments for word in segment.words
-                        if cue["start_ms"] / 1000 - .2 <= start + (word["start"] + word["end"]) / 2 <= cue["end_ms"] / 1000 + .2]
-                    text = "".join(str(w["word"]) for w in words).strip()
-                    if text:
-                        restored[cue["id"]] = text
-        return restored
-
-    def _translate_source_document(
-        self,
-        segments: list[SubtitleSegment],
-        source_path: Path,
-        input_type: str,
-        source_lang: str,
-        glossary: dict[str, str] | None,
-        callbacks: TaskCallbacks,
-        started: float,
-        original_path: Path,
-        recheck_audio=None,
-    ) -> TaskResult:
-        selected_asr_model = self._selected_asr_model() if input_type in {"video", "audio"} else None
-        source_document = document_from_segments(segments)
-        if isinstance(callbacks, ManagedTask):
-            callbacks.original_artifact = str(original_path)
-        original_json_path = self._write_text_artifact(
-            original_path.with_suffix(".json"),
-            document_json(source_document),
-            role="basic_source_json",
-            selected_model=selected_asr_model,
-            source_path=source_path,
-            callbacks=callbacks,
-        )
-        pipeline_summary: dict[str, Any] = {
-            "mode": self.workflow_mode,
-            "schema_version": source_document["schema_version"],
-            "completion_requests": 0,
-            "source": {
-                "json": str(original_json_path),
-                "srt": str(original_path),
-                "cue_count": len(segments),
-            },
-        }
-        self._pause_gate(callbacks)
-        if callbacks.should_stop():
-            raise TranslationInterrupted("任务已取消")
-        if not self._translation_enabled():
-            callbacks.on_stage(TaskStage.FINISHED, "任务完成，已跳过翻译")
-            callbacks.on_progress(
-                100,
-                100,
-                "任务完成，已跳过翻译",
-                {"translated_count": 0, "total_segments": len(segments)},
-            )
-            return TaskResult(
-                original_srt=original_path,
-                chinese_srt=original_path,
-                language=source_lang,
-                segment_count=len(segments),
-                elapsed=time.monotonic() - started,
-                warnings=[],
-                processing_summary={
-                    "workflow_mode": self.workflow_mode,
-                    "json_pipeline": pipeline_summary,
-                    "artifact_manifest": pipeline_summary,
-                    "selected_asr_model": selected_asr_model,
-                    "selected_translation_model": None,
-                },
-                selected_asr_model=selected_asr_model,
-                selected_translation_model=None,
-            )
-        if self.json_pipeline is None:
-            raise RuntimeError("整片 JSON 翻译管线未初始化")
-        callbacks.on_stage(TaskStage.TRANSLATING, "正在翻译中文字幕")
-        callbacks.on_progress(
-            45,
-            0,
-            "正在提交字幕 JSON（按服务限制自动分段）",
-            {"total_segments": len(segments)},
-        )
-        translated = self.json_pipeline.translate(
-            source_document,
-            content_profile=self.content_profile,
-            glossary=glossary,
-            target_language=self.target_language,
-            source_stage="source",
-            checkpoint_dir=self._layout_for(source_path, callbacks).publish_dir.parent / "translation-cache",
-            on_activity=lambda text: callbacks.on_stage(TaskStage.TRANSLATING, text),
-            on_agent_update=getattr(callbacks, "on_agent_update", None),
-            recheck_audio=recheck_audio,
-            check_interrupt=lambda: self._pause_gate(callbacks),
-            on_chunk_complete=lambda done, total: callbacks.on_progress(
-                45 + round(45 * done / total), round(100 * done / total),
-                f"字幕翻译与审校 {done}/{total}",
-                {"translated_count": done, "total_segments": total},
-            ),
-        )
-        self._selected_translation_identity = translated.model
-        self._pause_gate(callbacks)
-        layout = self._layout_for(source_path, callbacks)
-        target_path = self._final_output_target(source_path, input_type)
-        staging_path = layout.run_dir / target_path.name
-        translated_json_path = self._write_text_artifact(
-            staging_path.with_suffix(".json"),
-            translated.json_text,
-            role="basic_translated_json",
-            selected_model=translated.model,
-            source_path=source_path,
-            callbacks=callbacks,
-        )
-        callbacks.on_stage(TaskStage.WRITING_TRANSLATED, "正在写入中文字幕")
-        staging_path = self._write_srt(
-            staging_path,
-            list(translated.segments),
-            translated=False,
-            role="translation",
-            selected_model=translated.model,
-            source_path=source_path,
-            callbacks=callbacks,
-        )
-        output_path = self._publish_translation(
-            staging_path,
-            source_path,
-            input_type,
-            callbacks,
-        )
-        audit_path = layout.run_dir / "translation_audit.json"
-        atomic_write_text(audit_path, json.dumps(getattr(self.json_pipeline, "review_changes", []), ensure_ascii=False, indent=2))
-        pipeline_summary["quality"] = {
-            "audit_path": str(audit_path),
-            "automatic_review": bool(getattr(self.json_pipeline, "quality_review", False)),
-            "edited_cue_count": len(getattr(self.json_pipeline, "edited_cue_ids", [])),
-            "audio_recheck_count": getattr(self.json_pipeline, "audio_recheck_count", 0),
-            "usage_tokens": dict(getattr(getattr(self.json_pipeline, "completion_client", None), "usage_totals", {})),
-        }
-        pipeline_summary["agent"] = getattr(self.json_pipeline, "agent_summary", {})
-        pipeline_summary["completion_requests"] = translated.completion_requests
-        pipeline_summary["provider_attempts"] = translated.provider_attempts
-        pipeline_summary["translation"] = {
-            "provider": translated.provider,
-            "model": translated.model,
-            "finish_reason": translated.finish_reason,
-            "json": str(translated_json_path),
-            "srt": str(output_path),
-            "cue_count": len(translated.segments),
-            "completion_requests": translated.completion_requests,
-            "provider_attempts": translated.provider_attempts,
-            "attempts": list(translated.attempts),
-        }
-        callbacks.on_stage(TaskStage.FINISHED, "任务完成")
-        callbacks.on_progress(
-            100,
-            100,
-            "任务完成",
-            {"translated_count": len(translated.segments), "total_segments": len(translated.segments)},
-        )
-        return TaskResult(
-            original_srt=original_path,
-            chinese_srt=output_path,
-            language=source_lang,
-            segment_count=len(translated.segments),
-            elapsed=time.monotonic() - started,
-            warnings=list(getattr(self.json_pipeline, "warnings", [])),
-            processing_summary={
-                "workflow_mode": self.workflow_mode,
-                "json_pipeline": pipeline_summary,
-                "artifact_manifest": pipeline_summary,
-                "selected_asr_model": selected_asr_model,
-                "selected_translation_model": self._selected_translation_model(),
-            },
-            selected_asr_model=selected_asr_model,
-            selected_translation_model=self._selected_translation_model(),
-        )
-
-
 class TaskRegistry:
     def __init__(self, config: ConfigManager, upload_store: UploadStore | None = None):
         self.config = config
@@ -963,8 +378,13 @@ class TaskRegistry:
         asr_policy: str | None = None,
         _task_id: str | None = None,
         _start: bool = True,
+        _processing_snapshot: dict[str, Any] | None = None,
     ) -> ManagedTask:
         current_config = self.config.get()
+        processing = copy.deepcopy(_processing_snapshot or {key: current_config.get(key, {})
+                                      for key in ("translation", "asr", "paths")})
+        for key in ("translation", "asr", "paths"):
+            current_config[key] = copy.deepcopy(processing.get(key, {}))
         if glossary is None:
             glossary = copy.deepcopy(current_config.get("translation", {}).get("glossary", {}))
         configured_mode = current_config.get("workflow", {}).get("mode", "basic")
@@ -1013,6 +433,7 @@ class TaskRegistry:
                     raise ValueError(f"当前统一 JSON 翻译链路不支持 Profile: {profile_id}")
                 effective_fallback.append(profile_id)
         task_config_patch = workflow_config_patch(effective_mode)
+        task_config_patch.update(copy.deepcopy(processing))
         task_config_patch["content_profile"] = effective_content_profile
         task_config_patch["output_dir"] = str(effective_output_dir) if effective_output_dir else None
         task_config_patch["translation"].update(
@@ -1024,7 +445,6 @@ class TaskRegistry:
             }
         )
         task_config_patch["llm"]["fallback_chain"] = [effective_primary, *effective_fallback] if effective_primary else []
-        task_config_patch["json_pipeline"]["profile_id"] = effective_primary
         if upload_id is not None:
             task_config_patch["upload_id"] = upload_id
         task = ManagedTask(
@@ -1062,7 +482,7 @@ class TaskRegistry:
             if source_lang:
                 asr_patch["language"] = source_lang
             if asr_patch:
-                task_config_patch["asr"] = asr_patch
+                task_config_patch["asr"] = {**task_config_patch.get("asr", {}), **asr_patch}
         task.config_snapshot = copy.deepcopy(task_config_patch)
         task.request_options = {"source_lang": source_lang, "glossary": glossary,
             "asr_preset": asr_preset, "asr_engine": asr_engine, "asr_model": asr_model,
@@ -1070,7 +490,9 @@ class TaskRegistry:
             "target_language": target_language, "translation_profile": effective_primary,
             "fallback_chain": effective_fallback, "upload_id": upload_id,
             "workflow_mode": effective_mode, "content_profile": effective_content_profile,
-            "asr_policy": asr_policy_reason}
+            "asr_policy": asr_policy_reason,
+            "_processing_snapshot": {key: copy.deepcopy(task_config_patch.get(key, {}))
+                                     for key in ("translation", "asr", "paths")}}
         task._persist = self._save
         logger.info(
             "创建任务 %s：type=%s path=%s workflow=%s asr_preset=%s",

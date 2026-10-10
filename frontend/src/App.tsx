@@ -32,7 +32,7 @@ const sections = [
     label: "工作台",
     icon: LayoutGrid,
     title: "让每一句，都准确传达。",
-    description: "本地识别、上下文翻译与自动审校，生成可直接使用的中文字幕。",
+    description: "本地识别、带上下文的直接翻译，输出原文与翻译字幕。",
   },
   {
     id: "tasks" as Page,
@@ -150,7 +150,7 @@ export function App() {
         <div className="sidebar-note">
           <AudioLines size={20} />
           <strong>单轨识别，专注表达。</strong>
-          <p>单音轨 · 自动审校 · 长视频续作</p>
+          <p>单次识别 · 直接翻译 · 断点续跑</p>
         </div>
         <div className="nav-footer">
           <span
@@ -211,7 +211,7 @@ export function App() {
               <p>{active.description}</p>
             </div>
             <div className="heading-stats">
-              <span><b>{running}</b> 处理中</span><span><b>{attention}</b> 待审校</span><span><b>{completed}</b> 已完成</span>
+              <span><b>{running}</b> 处理中</span><span><b>{attention}</b> 待处理</span><span><b>{completed}</b> 已完成</span>
             </div>
           </div>
           {error || localError ? (

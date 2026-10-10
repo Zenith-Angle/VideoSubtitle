@@ -16,7 +16,7 @@ import type {
 
 const DEFAULT_BACKEND_URL = "http://127.0.0.1:18923";
 const SESSION_HEADER = "X-VideoSubtitle-Token";
-const DEFAULT_WORKFLOW_MODE = "single_track" as const;
+const DEFAULT_WORKFLOW_MODE = "direct" as const;
 let sessionToken = "";
 
 export class ApiError extends Error {
@@ -49,36 +49,16 @@ export const defaultConfig: AppConfig = {
   },
   translation: {
     enabled: true,
-    context_cues: 8,
+    context_cues: 4,
     instructions: "",
     glossary: {},
     source_language: "auto",
     target_language: "zh",
     primary_profile: "deepseek_flash",
     fallback_chain: [],
-    style: "faithful",
     batch_size: 24,
-    max_batch_chars: 0,
-    context_before: 0,
-    context_after: 0,
-    context_strategy: "off",
     scene_gap_seconds: 30,
-    max_retries: 2,
-    subtitle_planning: {
-      enabled: false,
-      preprocess_enabled: false,
-      postprocess_enabled: false,
-      predictive_completion: false,
-      repair_threshold: 0.85,
-      completion_threshold: 0.92,
-      predictive_threshold: 0.97,
-      max_expansion_ratio: 2.5,
-      min_gap_ms: 20,
-      min_duration_ms: 500,
-      suspicious_short_duration_ms: 3000,
-      max_window_cues: 40,
-      merge_candidate_gap_cues: 6,
-    },
+    line_chars: 22,
   },
   llm_profiles: [
     {
@@ -257,7 +237,7 @@ export const api = {
       body: JSON.stringify(payload),
     }, backendUrl);
   },
-  async downloadArtifact(taskId: string, kind: "original" | "translated" | "draft" | "review", backendUrl?: string) {
+  async downloadArtifact(taskId: string, kind: "original" | "translated" | "draft" | "review" | "streaming", backendUrl?: string) {
     const response = await authorizedFetch(
       `/api/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(kind)}`,
       undefined,
@@ -357,7 +337,7 @@ export function mergeConfig(remote?: AppConfigPatch): AppConfig {
   }
 
   const asrPreset = inferAsrPreset(remote.asr);
-  const workflowMode = "single_track";
+  const workflowMode = "direct";
 
   return {
     ...defaultConfig,

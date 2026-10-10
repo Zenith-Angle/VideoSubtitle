@@ -31,7 +31,7 @@ export function TaskList({
   onResume: (id: string) => Promise<void>;
   onCancel: (id: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
-  onDownload: (id: string, kind: "original" | "translated") => Promise<void>;
+  onDownload: (id: string, kind: "original" | "translated" | "streaming") => Promise<void>;
   onOpen?: (task: TaskRecord) => void;
 }) {
   const [filter, setFilter] = useState("all");
@@ -150,7 +150,7 @@ export function TaskList({
                     ) : (
                       <small>
                         {task.total_segments
-                          ? `${task.total_segments} 条字幕`
+                          ? `${task.total_segments} ${task.agent?.schema === 'direct-translation-v1' ? '个对白单元' : '条字幕'}`
                           : "单音轨翻译"}
                       </small>
                     )}
@@ -201,7 +201,7 @@ export function TaskList({
                         }
                       >
                         <ArrowDownToLine size={16} />
-                        {a.kind === "translated" ? "下载译文" : "原始字幕"}
+                        {a.kind === "translated" ? "下载译文" : a.kind === "streaming" ? "流式草稿" : "原始字幕"}
                       </button>
                     ))}
                     {task.status === "running" ? (

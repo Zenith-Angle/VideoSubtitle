@@ -91,7 +91,6 @@ export function ConfigPanel({
     <section className="settings-page">
       <div className="settings-block">
         <div className="settings-description">
-          <span className="overline">01 / LANGUAGE</span>
           <h2>语言与输出</h2>
           <p>设定新任务的默认语言和输出方式。</p>
         </div>
@@ -145,7 +144,6 @@ export function ConfigPanel({
       </div>
       <div className="settings-block">
         <div className="settings-description">
-          <span className="overline">02 / QUALITY</span>
           <h2>翻译质量</h2>
           <p>
             给模型足够的上下文，并明确你对表达的要求。时间轴与字幕完整性始终受到保护。
@@ -170,40 +168,18 @@ export function ConfigPanel({
               ))}
             </select>
             <small>
-              上下文仅用于消歧，不会重复输出；过长请求会自动缩小范围。
+              上下文仅用于消歧，不会重复输出；请求超过预算时会拆分批次。
             </small>
           </label>
           <div className="form-grid">
-            <label className="switch-field refine-switch">
-              <span>
-                自动多轮打磨
-                <small>仅处理未通过审校的句子</small>
-              </span>
-              <input
-                type="checkbox"
-                disabled={saving}
-                checked={config.translation.auto_refine_enabled ?? true}
-                onChange={(e) =>
-                  translation({ auto_refine_enabled: e.target.checked })
-                }
-              />
-            </label>
-            <label className="field">
-              <span>
-                最多追加轮数 <small>达到质量标准会提前停止</small>
-              </span>
-              <select
-                disabled={saving || !(config.translation.auto_refine_enabled ?? true)}
-                value={config.translation.auto_refine_max_rounds ?? 2}
-                onChange={(e) =>
-                  translation({ auto_refine_max_rounds: Number(e.target.value) })
-                }
-              >
-                {[1, 2, 3, 4].map((n) => (
-                  <option value={n} key={n}>{n} 轮</option>
-                ))}
-              </select>
-            </label>
+            <label className="field"><span>每批对白数</span><select disabled={saving} value={config.translation.batch_size}
+              onChange={e => translation({batch_size: Number(e.target.value)})}>
+              {[8, 16, 24, 40, 80].map(n => <option key={n} value={n}>{n} 条</option>)}
+            </select><small>同时受服务请求预算限制。</small></label>
+            <label className="field"><span>每行字幕字数</span><select disabled={saving} value={config.translation.line_chars ?? 22}
+              onChange={e => translation({line_chars: Number(e.target.value)})}>
+              {[16, 20, 22, 28, 40].map(n => <option key={n} value={n}>{n} 字</option>)}
+            </select></label>
           </div>
           <label className="field">
             <span>翻译要求</span>
@@ -239,9 +215,8 @@ export function ConfigPanel({
       </div>
       <div className="settings-block">
         <div className="settings-description">
-          <span className="overline">03 / LOCAL ENGINE</span>
           <h2>本地识别</h2>
-          <p>音视频只运行一次所选模型。已有 SRT 直接进入翻译与自动审校。</p>
+          <p>音视频只运行一次所选模型。已有 SRT 保留原时间轴，直接翻译。</p>
         </div>
         <div className="form-grid">
           <label className="field">

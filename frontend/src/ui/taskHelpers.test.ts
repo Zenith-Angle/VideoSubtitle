@@ -12,12 +12,12 @@ const draft: DraftTask = {
 describe("task workflow settings", () => {
   it("falls back to basic when a legacy config has no workflow block", () => {
     const config = mergeConfig({ workflow: undefined });
-    expect(config.workflow.mode).toBe("single_track");
+    expect(config.workflow.mode).toBe("direct");
   });
 
   it("merges an explicit advanced default without losing nested defaults", () => {
     const config = mergeConfig({ workflow: { mode: "advanced" }, asr: { language: "ja" } });
-    expect(config.workflow.mode).toBe("single_track");
+    expect(config.workflow.mode).toBe("direct");
     expect(config.asr.language).toBe("ja");
     expect(config.asr.engine).toBe(defaultConfig.asr.engine);
   });
@@ -30,7 +30,7 @@ describe("task workflow settings", () => {
       translation: { ...defaultConfig.translation, source_language: "auto" },
     }, { ...draft, workflowMode: "advanced", asrPreset: "large-v3-turbo", sourceLanguage: "ja" });
 
-    expect(settings.workflowMode).toBe("single_track");
+    expect(settings.workflowMode).toBe("direct");
     expect(settings.asrPreset.value).toBe("large-v3-turbo");
     expect(settings.sourceLanguage).toBe("ja");
   });
@@ -42,7 +42,7 @@ describe("task workflow settings", () => {
       translation: { ...defaultConfig.translation, source_language: "auto" },
     }, { ...draft, asrPreset: "whisperx-silero-optimized", sourceLanguage: "ja" });
 
-    expect(payload.workflow_mode).toBe("single_track");
+    expect(payload.workflow_mode).toBe("direct");
     expect(payload.asr_preset).toBe("whisperx-silero-optimized");
     expect(payload.source_language).toBe("ja");
     expect(payload.input_path).toBe(draft.inputPath);
@@ -77,13 +77,13 @@ describe("task workflow settings", () => {
       .toBe("sensevoice-optimized");
   });
 
-  it("preserves advanced correction for subtitle input", () => {
+  it("resolves legacy subtitle workflow requests to direct translation", () => {
     const payload = buildTaskPayload(
       defaultConfig,
       { ...draft, mode: "subtitle", workflowMode: "advanced" },
     );
 
-    expect(payload.workflow_mode).toBe("single_track");
+    expect(payload.workflow_mode).toBe("direct");
   });
 
   it("renders the whole-film correction stage and advanced workflow precisely", () => {

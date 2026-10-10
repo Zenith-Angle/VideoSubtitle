@@ -19,14 +19,14 @@ def test_removed_faster_whisper_weights_are_not_model_specs(tmp_path, removed_na
         check_model_asset(tmp_path, removed_name)
 
 
-def test_model_listing_contains_registered_asr_presets_and_translation_models(tmp_path) -> None:
+def test_model_listing_contains_only_registered_asr_presets(tmp_path) -> None:
     statuses = check_all_model_assets(tmp_path)
     names = [status.name for status in statuses]
 
     assert names[:len(ASR_PRESET_ORDER)] == list(ASR_PRESET_ORDER)
     assert not {"medium", "small", "base", "tiny"} & set(names)
-    assert "nllb-200-distilled-600m-ct2" in names
-    assert "opus-mt-ja-zh-ct2" in names
+    assert "nllb-200-distilled-600m-ct2" not in names
+    assert "opus-mt-ja-zh-ct2" not in names
 
 
 def test_sensevoice_reports_audio_time_progress(monkeypatch, tmp_path) -> None:

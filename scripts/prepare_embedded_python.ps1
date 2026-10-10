@@ -134,6 +134,15 @@ if (Test-Path $backendPackagePath) {
     Remove-Item -LiteralPath $backendPackagePath -Recurse -Force
 }
 Copy-Item -LiteralPath (Join-Path $projectRoot "video_subtitle") -Destination $backendPath -Recurse -Force
+# Ship source, not stale bytecode of modules removed by a refactor.
+$backendCaches = @(Get-ChildItem -LiteralPath $backendPackagePath -Directory -Recurse -Filter '__pycache__')
+$backendCaches | ForEach-Object {
+    $cacheFullPath = [System.IO.Path]::GetFullPath($_.FullName)
+    if (-not $cacheFullPath.StartsWith($backendFullPath.TrimEnd('\') + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing to remove bytecode outside backend: $cacheFullPath"
+    }
+    Remove-Item -LiteralPath $cacheFullPath -Recurse -Force
+}
 Copy-Item -LiteralPath $requirementsPath -Destination (Join-Path $backendPath "requirements-runtime.txt") -Force
 
 $launcher = @"

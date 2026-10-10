@@ -17,6 +17,7 @@ class SubtitleSegment:
     language: str = "auto"
     translation: str = ""
     source_ids: tuple[int, ...] = ()
+    timing_spans: tuple[tuple[float, float], ...] = ()
 
     def __post_init__(self) -> None:
         if not self.source_ids:

@@ -1,13 +1,10 @@
-"""LLM completion clients used by subtitle planning.
-
-This module deliberately has no dependency on the translation client contracts:
-planning needs the provider's raw text and validates its own structured output.
-"""
+"""Raw JSON completion transport for the direct subtitle translation pipeline."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+import hashlib
 import os
 import re
 from typing import Any, Literal, Protocol, TypeVar
@@ -37,6 +34,25 @@ class CompletionResponse:
     model: str = ""
     raw: Any = None
     finish_reason: str = ""
+
+    def reasoning_metadata(self) -> dict[str, Any]:
+        """Expose safe decision telemetry without persisting private chain-of-thought."""
+        message: Mapping[str, Any] = {}
+        if isinstance(self.raw, Mapping):
+            choices = self.raw.get("choices")
+            if isinstance(choices, list) and choices and isinstance(choices[0], Mapping):
+                candidate = choices[0].get("message")
+                if isinstance(candidate, Mapping):
+                    message = candidate
+        raw_reasoning = message.get("reasoning_content") or message.get("reasoning") or ""
+        if not isinstance(raw_reasoning, str) or not raw_reasoning.strip():
+            return {"available": False}
+        value = raw_reasoning.strip()
+        return {
+            "available": True,
+            "characters": len(value),
+            "digest": hashlib.sha256(value.encode("utf-8")).hexdigest()[:16],
+        }
 
 
 class CompletionClient(Protocol):

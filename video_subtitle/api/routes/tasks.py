@@ -30,7 +30,12 @@ def _artifact_entries(task) -> list[dict]:
     """Expose safe artifact metadata while retaining legacy result paths."""
 
     result = getattr(task, "result", None)
-    candidates = (("original", _result_value(result, "original_srt") or getattr(task, "original_artifact", None)), ("translated", _result_value(result, "chinese_srt")))
+    streaming = (getattr(task, "agent", {}) or {}).get("streaming") or {}
+    candidates = (
+        ("original", _result_value(result, "original_srt") or getattr(task, "original_artifact", None)),
+        ("translated", _result_value(result, "chinese_srt")),
+        ("streaming", streaming.get("artifact")),
+    )
     artifacts: list[dict] = []
     seen: set[str] = set()
     for kind, raw_path in candidates:
@@ -294,7 +299,7 @@ def delete_task(task_id: str) -> dict:
 
 @router.get("/tasks/{task_id}/artifacts/{kind}")
 def download_artifact(task_id: str, kind: str):
-    if kind not in {"original", "translated", "draft", "review"}:
+    if kind not in {"original", "translated", "draft", "review", "streaming"}:
         raise HTTPException(status_code=404, detail="工件不存在")
     state = get_state()
     task = state.tasks.get(task_id)
@@ -305,6 +310,8 @@ def download_artifact(task_id: str, kind: str):
     if kind in {"draft", "review"}:
         ledger = getattr(task, 'agent', {}).get('state_path')
         raw_path = str(Path(ledger).parent / ('draft.srt' if kind == 'draft' else 'review.json')) if ledger else None
+    if kind == "streaming":
+        raw_path = ((getattr(task, "agent", {}) or {}).get("streaming") or {}).get("artifact")
     if kind == "original" and not raw_path:
         raw_path = getattr(task, "original_artifact", None)
     if not raw_path:
@@ -386,43 +393,40 @@ def _agent_record(task_id):
 
 
 @router.get('/tasks/{task_id}/agent/cues')
-def agent_cues(task_id: str, offset: int = 0, limit: int = 30):
+def agent_cues(task_id: str, offset: int = 0, limit: int = 30, pending_only: bool = False):
     task, _, record = _agent_record(task_id)
-    entries = [e for e in record['entries'] if e['state'] != 'ready' or e.get('issue')]
+    entries = [e for e in record['entries'] if not pending_only or e['state'] != 'ready' or e.get('issue')]
     offset, limit = max(0, offset), min(100, max(1, limit))
     return {'total': len(entries), 'offset': offset, 'entries': entries[offset:offset + limit]}
 
 
 @router.post('/tasks/{task_id}/agent/cues')
 def edit_agent_cue(task_id: str, request: AgentEditRequest):
-    from video_subtitle.services.subtitle_agent import quality_issue
     from video_subtitle.utils.file_utils import atomic_write_text
     from video_subtitle.services.artifact_service import FinalSubtitlePublisher, PublishError
     from contextlib import ExitStack
     task, path, record = _agent_record(task_id)
+    if record.get('schema') != 'direct-translation-v1':
+        raise HTTPException(status_code=409, detail='旧流程记录仅供查看；重新提交素材可使用新流程')
     with task._state_lock, ExitStack() as stack:
         try:
-            stack.enter_context(FinalSubtitlePublisher(lock_timeout=0)._target_lock(path.parent.parent / 'agent-work'))
+            stack.enter_context(FinalSubtitlePublisher(lock_timeout=0)._target_lock(path.parent.parent.parent / 'translation-work'))
         except PublishError:
             raise HTTPException(status_code=409, detail='同一素材正在被其他任务处理，请稍后修正')
         if task.thread and task.thread.is_alive():
             raise HTTPException(status_code=409, detail="请等待当前执行完成后修正，避免覆盖 Agent 的新结果")
-        semantic = record.get('schema', '').startswith('semantic-')
-        if task.progress.status.value != 'needs_attention' and not (semantic and task.progress.status.value == 'finished'):
+        if task.progress.status.value not in {'needs_attention', 'finished'}:
             raise HTTPException(status_code=409, detail="只有待处理任务可以修正")
         record = json.loads(path.read_text(encoding='utf-8'))
         text = request.text.strip()
-        issue = '' if semantic else quality_issue(text, record['target_language'], record.get('allowed_terms', []))
-        if not text or issue:
-            raise HTTPException(status_code=422, detail=issue or '译文不能为空')
-        entry = next((e for e in record['entries'] if e['source']['id'] == request.cue_id and (e['state'] != 'ready' or e.get('issue'))), None)
+        if not text:
+            raise HTTPException(status_code=422, detail='译文不能为空')
+        entry = next((e for e in record['entries'] if e['source']['id'] == request.cue_id), None)
         if not entry:
             raise HTTPException(status_code=404, detail='待处理字幕不存在')
-        entry.update(text=text, state='draft', issue='人工修正，等待重新发布', provider='user', model='manual')
-        if semantic:
-            from video_subtitle.domain.enums import TaskStatus
-            entry.update(state='ready', issue='', reviewed=True)
-            task.progress.status = TaskStatus.NEEDS_ATTENTION
+        from video_subtitle.domain.enums import TaskStatus, TaskStage
+        entry.update(text=text, state='ready', issue='', provider='user', model='manual')
+        task._set_status(TaskStatus.NEEDS_ATTENTION, TaskStage.NEEDS_ATTENTION)
         record['events'].append({'action': 'manual_edit', 'message': f'用户修正字幕 {request.cue_id}，待重新发布'})
         record['events'] = record['events'][-40:]
         summary = record['summary']

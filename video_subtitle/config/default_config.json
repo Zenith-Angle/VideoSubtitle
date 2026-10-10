@@ -2,7 +2,7 @@
   "config_version": 2,
   "theme": "system",
   "workflow": {
-    "mode": "single_track"
+    "mode": "direct"
   },
   "llm": {
     "timeout": 180,
@@ -15,8 +15,8 @@
         "display_name": "DeepSeek Flash",
         "provider": "openai-completions",
         "api": "openai-completions",
-        "model_id": "deepseek-v4.1-flash-expires-on-0910",
-        "model_name": "DeepSeek V4 Flash",
+        "model_id": "deepseek-flash",
+        "model_name": "DeepSeek Flash",
         "api_key": "",
         "api_key_env": "",
         "base_url": "https://api.deepseek.com",
@@ -30,20 +30,6 @@
         "thinking": "disabled",
         "reasoning_effort": "",
         "timeout": 180
-      },
-      "local_ct2_nllb": {
-        "display_name": "NLLB 200 CT2",
-        "provider": "local_ct2",
-        "model_id": "nllb-200-distilled-600m-ct2",
-        "model_name": "NLLB 200 CT2",
-        "api_key": "",
-        "api_key_env": "",
-        "base_url": "",
-        "auth_mode": "none",
-        "allow_insecure_http": false,
-        "request_retries": 0,
-        "region": "",
-        "timeout": 60
       }
     }
   },
@@ -58,60 +44,18 @@
     "vad_filter": true,
     "beam_size": 5
   },
-  "json_pipeline": {
-    "mode": "single_track",
-    "correction_enabled": true,
-    "profile_id": "deepseek_flash",
-    "schema_version": "advanced-subtitle-v1",
-    "timeout_seconds": 900,
-    "max_tokens": 262144,
-    "thinking": "enabled",
-    "reasoning_effort": "max",
-    "correction_prompt": "",
-    "translation_prompt": ""
-  },
   "translation": {
-    "semantic_units": true,
-    "semantic_workers": 2,
     "enabled": true,
-    "style": "natural_subtitle",
     "batch_size": 24,
-    "max_batch_chars": 0,
-    "context_before": 0,
-    "context_after": 0,
     "scene_gap_seconds": 30.0,
-    "max_retries": 2,
-    "concurrency": 1,
-    "max_chars_per_line": 100,
     "batch_file_concurrency": 1,
-    "context_strategy": "off",
-    "auto_performance": true,
-    "segmentation_mode": "basic",
     "primary_profile": "deepseek_flash",
-    "review_profile": "",
-    "subtitle_planning": {
-      "enabled": false,
-      "preprocess_enabled": false,
-      "postprocess_enabled": false,
-      "predictive_completion": false,
-      "repair_threshold": 0.85,
-      "completion_threshold": 0.92,
-      "predictive_threshold": 0.97,
-      "max_expansion_ratio": 2.5,
-      "min_gap_ms": 20,
-      "min_duration_ms": 500,
-      "suspicious_short_duration_ms": 3000,
-      "long_text_chars": 32,
-      "max_window_cues": 40,
-      "merge_candidate_gap_cues": 6
-    },
-    "context_cues": 8,
+    "context_cues": 4,
     "instructions": "",
     "glossary": {},
-    "quality_review": true,
-    "auto_refine_enabled": true,
-    "auto_refine_max_rounds": 2,
-    "auto_refine_max_units": 48
+    "line_chars": 22,
+    "target_language": "zh",
+    "fallback_chain": []
   },
   "paths": {
     "ffmpeg_path": "",

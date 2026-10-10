@@ -6,9 +6,6 @@ from .models import (
     AsrSegment,
     AsrTranscript,
     ModelAssetStatus,
-    TranslationOptions,
-    TranslationRequest,
-    TranslationResponse,
 )
 
 __all__ = [
@@ -19,7 +16,4 @@ __all__ = [
     "ModelAssetStatus",
     "ProviderError",
     "ProviderUnavailableError",
-    "TranslationOptions",
-    "TranslationRequest",
-    "TranslationResponse",
 ]

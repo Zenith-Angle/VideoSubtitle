@@ -53,18 +53,7 @@ MODEL_SPECS: dict[str, ModelSpec] = {
         relative_path=r"sensevoice\speech_fsmn_vad_zh-cn-16k-common-pytorch",
         required_files=("model.pt", "config.yaml"),
     ),
-    "nllb-200-distilled-600m-ct2": ModelSpec(
-        name="nllb-200-distilled-600m-ct2",
-        provider="local_ct2",
-        relative_path="nllb-200-distilled-600m-ct2",
-        required_files=("model.bin", "config.json", "sentencepiece.bpe.model"),
-    ),
-    "opus-mt-ja-zh-ct2": ModelSpec(
-        name="opus-mt-ja-zh-ct2",
-        provider="local_ct2",
-        relative_path="opus-mt-ja-zh-ct2",
-        required_files=("model.bin", "config.json", "source.spm", "target.spm"),
-    ),
+
 }
 
 
@@ -99,7 +88,6 @@ ASR_PRESETS: dict[str, AsrPresetSpec] = {
     ),
 }
 
-TRANSLATION_MODEL_NAMES = ("nllb-200-distilled-600m-ct2", "opus-mt-ja-zh-ct2")
 
 
 def resolve_model_dir(model_dir: str | Path | None = None, *, base_dir: str | Path | None = None) -> Path:
@@ -198,7 +186,6 @@ def resolve_model_asset_path(model_dir: str | Path | None, model_name: str) -> P
 def check_all_model_assets(model_dir: str | Path | None = None) -> list[ModelAssetStatus]:
     return [
         *(check_asr_preset_asset(model_dir, name) for name in ASR_PRESET_ORDER),
-        *(check_model_asset(model_dir, name) for name in TRANSLATION_MODEL_NAMES),
     ]
 
 

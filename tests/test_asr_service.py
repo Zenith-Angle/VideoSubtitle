@@ -81,3 +81,27 @@ def test_auto_language_is_inferred_from_transcript_script(monkeypatch, tmp_path)
     transcript = service.transcribe_transcript(tmp_path / "audio.wav")
 
     assert transcript.language == "ja"
+
+
+def test_transcribe_passes_segment_callback_to_provider(monkeypatch, tmp_path) -> None:
+    service = ASRService(FakeConfig())
+    provider = FakeProvider()
+    captured = []
+
+    def transcribe(_path, options):
+        captured.append(options.segment_callback)
+        return AsrTranscript(
+            language="ja",
+            duration=1.0,
+            segments=[AsrSegment(0.0, 1.0, "test")],
+            provider="sensevoice",
+            model_name="sensevoice",
+        )
+
+    provider.transcribe = transcribe
+    monkeypatch.setattr(service, "_provider", lambda _engine, _model: provider)
+    callback = lambda _segments, _start, _end: None
+
+    service.transcribe_transcript(tmp_path / "audio.wav", segment_callback=callback)
+
+    assert captured == [callback]
