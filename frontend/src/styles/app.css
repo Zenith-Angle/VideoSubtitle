@@ -54,7 +54,7 @@ button:disabled {
 button:focus-visible,
 a:focus-visible,
 summary:focus-visible {
-  outline: 3px solid var(--focus);
+  outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
 input,
@@ -310,10 +310,20 @@ a {
   color: var(--secondary);
 }
 .page-content {
+  overflow-anchor: none;
   max-width: 1260px;
   margin: auto;
   padding: 43px 44px 0;
 }
+.task-input-fields { display: contents; }
+.confirmation-backdrop { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; padding: 20px; background: #10251c99; }
+.confirmation-dialog { width: min(100%, 460px); padding: 24px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); }
+.confirmation-dialog h2 { font-size: 19px; }
+.confirmation-dialog p { margin: 16px 0 24px; line-height: 1.7; overflow-wrap: anywhere; }
+.confirmation-dialog .row-actions { justify-content: flex-end; }
+.page-heading h1:focus { outline: none; }
+.agent-cues { overscroll-behavior: contain; }
+.agent-cues:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .page-heading {
   display: flex;
   align-items: center;
@@ -397,7 +407,7 @@ a {
   justify-content: space-between;
   gap: 18px;
 }
-.import-card > .card-heading {
+:is(.import-card, .task-input-fields) > .card-heading {
   padding: 27px 30px 23px;
 }
 .card-heading .overline {
@@ -1646,7 +1656,7 @@ a {
     max-width: 100%;
     width: 100%;
   }
-  .import-card > .card-heading,
+  :is(.import-card, .task-input-fields) > .card-heading,
   .import-settings {
     padding: 23px;
   }
@@ -1743,7 +1753,7 @@ a {
     align-items: flex-start;
     flex-wrap: wrap;
   }
-  .import-card > .card-heading {
+  :is(.import-card, .task-input-fields) > .card-heading {
     padding: 22px 20px 18px;
   }
   .card-heading h2 {
@@ -1942,7 +1952,7 @@ a {
   .format-list {
     margin-top: 13px;
   }
-  .import-card > .card-heading {
+  :is(.import-card, .task-input-fields) > .card-heading {
     padding-top: 22px;
     padding-bottom: 20px;
   }
@@ -2001,7 +2011,7 @@ fieldset.service-dialog-body {
   --surface: #ffffff;
   --surface-raised: #fbfcfa;
   --ink: #1d2b25;
-  --muted: #74827a;
+  --muted: #607268;
   --secondary: #52645a;
   --line: #dfe6df;
   --wash: #eef3ee;
@@ -2095,6 +2105,11 @@ fieldset.service-dialog-body {
 }
 @media (max-width: 700px) {
   .heading-stats { display: none; }
+  .studio-toolbar { height: auto; min-height: 90px; flex-wrap: wrap; gap: 10px; padding: 12px 20px; }
+  .studio-toolbar > span { flex-basis: 100%; }
+  .studio-toolbar > div { flex-wrap: wrap; }
+  .studio-toolbar > div { gap: 6px; }
+  .studio-toolbar > div > button:not(.icon-button) { font-size: 12px; }
   .workspace-hero { padding: 20px; }
   .workspace-hero-mark { display: none; }
   .workspace-filebar { align-items: flex-start; flex-direction: column; }

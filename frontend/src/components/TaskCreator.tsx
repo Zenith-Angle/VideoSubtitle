@@ -1,5 +1,5 @@
 import { FilePlus2, FolderOpen, Loader2, WandSparkles } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { AppConfig, SubtitleTaskRequest } from "../api/types";
@@ -37,6 +37,16 @@ export function TaskCreator({
     target: "input" | "output";
   }>();
   const [dragActive, setDragActive] = useState(false);
+  const pathRef = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (pathError && !busy && !picking) {
+      pathRef.current?.focus({preventScroll: true});
+      const scrollRoot = document.scrollingElement;
+      if (pathRef.current && scrollRoot) {
+        scrollRoot.scrollTop = Math.max(0, scrollRoot.scrollTop + pathRef.current.getBoundingClientRect().top - window.innerHeight / 2);
+      }
+    }
+  }, [pathError, busy, picking]);
   const resolvedSettings = resolveTaskSettings(config, draft);
 
   function applyInputPath(path: string, forceInfer = true, directory = false) {
@@ -143,6 +153,7 @@ export function TaskCreator({
 
   return (
     <section className="import-card">
+      <fieldset disabled={busy} aria-label="字幕任务设置" className="task-input-fields">
       <div className="card-heading">
         <div>
           <h2>从一份素材开始</h2>
@@ -208,6 +219,9 @@ export function TaskCreator({
         </span>
         <input
           aria-label={draft.mode === "batch" ? "本机目录路径" : "本机文件路径"}
+          ref={pathRef}
+          aria-invalid={!!pathError}
+          aria-describedby={pathError ? 'task-path-error' : undefined}
           value={draft.inputPath}
           onChange={(event) => applyInputPath(event.target.value, false)}
           placeholder={
@@ -216,7 +230,7 @@ export function TaskCreator({
         />
       </label>
       {pathError ? (
-        <div className="notice error" role="alert">
+        <div id="task-path-error" className="notice error" role="alert">
           {pathError}
         </div>
       ) : null}
@@ -336,9 +350,10 @@ export function TaskCreator({
           ) : (
             <WandSparkles size={18} />
           )}
-          创建任务
+          {busy ? '正在创建…' : '创建任务'}
         </button>
       </div>
+      </fieldset>
       {browserPicker ? (
         <LocalPathBrowser
           backendUrl={config.backend_url}

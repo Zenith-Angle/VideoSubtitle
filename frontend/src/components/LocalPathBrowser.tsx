@@ -48,7 +48,14 @@ export function LocalPathBrowser({
     void browse(initialPath);
   }, [browse, initialPath]);
 
-  useEffect(() => () => previousFocus.current?.focus(), []);
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      previousFocus.current?.focus({preventScroll: true});
+    };
+  }, []);
 
   const entries = useMemo(
     () => (listing?.entries ?? []).filter((entry) => entry.is_dir || (!directory && hasKnownFileExtension(entry.path))),

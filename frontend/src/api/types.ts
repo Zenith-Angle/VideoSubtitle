@@ -51,6 +51,8 @@ export interface AgentCue {
 }
 
 export interface TaskRecord {
+  input_type?: string;
+  child_task_ids?: string[];
   agent?: {
     schema?: string;
     warning_count?: number;
@@ -100,7 +102,7 @@ export interface TaskRecord {
   message?: string;
   error?: string;
   output_path?: string;
-  created_at?: string;
+  created_at?: number;
   updated_at?: string;
   warnings?: string[];
   processing_summary?: Record<string, unknown>;

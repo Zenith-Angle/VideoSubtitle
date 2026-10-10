@@ -25,8 +25,6 @@ const visibleModelKeys = new Set([
   "large-v3-turbo",
   "sensevoice-optimized",
   "whisperx-silero-optimized",
-  "nllb-200-distilled-600m-ct2",
-  "opus-mt-ja-zh-ct2",
 ]);
 const videoExtensions = new Set([".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv", ".wmv"]);
 const audioExtensions = new Set([".mp3", ".wav", ".m4a", ".m4s", ".aac", ".flac", ".ogg", ".opus", ".wma", ".aiff", ".aif"]);
@@ -89,8 +87,6 @@ export function modelFallback(models: ModelStatus[]) {
     { key: "large-v3-turbo", label: "large-v3-turbo", available: false, detail: "等待后端返回状态" },
     { key: "sensevoice-optimized", label: "SenseVoice 优化版", available: false, detail: "等待后端返回状态" },
     { key: "whisperx-silero-optimized", label: "WhisperX Silero 优化版", available: false, detail: "等待后端返回状态" },
-    { key: "nllb-200-distilled-600m-ct2", label: "NLLB 200 CT2", available: false, detail: "等待后端返回状态" },
-    { key: "opus-mt-ja-zh-ct2", label: "OPUS MT JA-ZH CT2", available: false, detail: "等待后端返回状态" },
   ];
 }
 

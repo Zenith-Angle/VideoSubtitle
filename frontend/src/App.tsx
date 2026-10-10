@@ -8,13 +8,14 @@ import {
   Globe2,
   LayoutGrid,
   Moon,
+  Plus,
   RefreshCw,
   Settings2,
   Sun,
   Workflow,
 } from "lucide-react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useBackend } from "./hooks/useBackend";
 import { ConfigPanel } from "./components/ConfigPanel";
 import { LogPanel } from "./components/LogPanel";
@@ -23,6 +24,7 @@ import { TaskList } from "./components/TaskList";
 import { TranslationServiceManager } from "./components/TranslationServiceManager";
 import { TranslationWorkspace } from "./components/TranslationWorkspace";
 import { WindowTitleBar } from "./components/WindowTitleBar";
+import { ConfirmationProvider, useConfirmation } from './components/ConfirmationProvider';
 import type { DraftTask } from "./ui/taskHelpers";
 
 type Page = "workspace" | "tasks" | "services" | "settings";
@@ -31,21 +33,21 @@ const sections = [
     id: "workspace" as Page,
     label: "工作台",
     icon: LayoutGrid,
-    title: "让每一句，都准确传达。",
+    title: "新建字幕任务",
     description: "本地识别、带上下文的直接翻译，输出原文与翻译字幕。",
   },
   {
     id: "tasks" as Page,
     label: "任务与结果",
     icon: FolderClock,
-    title: "每一步处理，都有迹可循。",
+    title: "任务与结果",
     description: "查看当前任务，下载原文与译文，继续处理你的素材。",
   },
   {
     id: "services" as Page,
     label: "翻译服务",
     icon: Workflow,
-    title: "连接你信任的翻译模型。",
+    title: "翻译服务",
     description:
       "统一管理连接、模型与请求预算。服务失败时，按你设定的顺序切换。",
   },
@@ -53,13 +55,18 @@ const sections = [
     id: "settings" as Page,
     label: "处理偏好",
     icon: Settings2,
-    title: "把你的翻译标准，设为默认。",
+    title: "处理偏好",
     description:
       "调整语言、语境和术语。保存后对新任务生效，正在处理的任务不受影响。",
   },
 ];
 
 export function App() {
+  return <ConfirmationProvider><AppContent/></ConfirmationProvider>;
+}
+
+function AppContent() {
+  const confirm = useConfirmation();
   const {
     config,
     health,
@@ -74,16 +81,39 @@ export function App() {
   const [page, setActivePage] = useState<Page>("workspace");
   const [selectedTaskId, setSelectedTaskId] = useState<string>();
   const [settingsDirty, setSettingsDirty] = useState(false);
-  function setPage(next: Page) {
-    if (next === page) return;
+  const [serviceDirty, setServiceDirty] = useState(false);
+  const [subtitleDirty, setSubtitleDirty] = useState<Record<string, boolean>>({});
+  const [navigationRevision, setNavigationRevision] = useState(0);
+  const [createdTaskId, setCreatedTaskId] = useState<string>();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const onSubtitleDirty = useCallback((id: string, dirty: boolean) => {
+    setSubtitleDirty(current => ({ ...current, [id]: dirty }));
+  }, []);
+  async function canLeave() {
     if (
       page === "settings" &&
       settingsDirty &&
-      !window.confirm("处理偏好尚未保存。离开此页会放弃这些修改，是否继续？")
+      !await confirm({title: '偏好尚未保存', message: '离开此页会放弃这些修改。', confirmLabel: '放弃修改', cancelLabel: '保留修改'})
     )
-      return;
+      return false;
+    if (Object.values(subtitleDirty).some(Boolean) &&
+        !await confirm({title: '字幕尚未保存', message: '离开会放弃这些字幕修改。', confirmLabel: '放弃修改', cancelLabel: '保留修改'})) return false;
+    if (serviceDirty && !await confirm({title: '服务尚未保存', message: '离开会放弃这些服务修改。', confirmLabel: '放弃修改', cancelLabel: '保留修改'})) return false;
+    return true;
+  }
+  async function setPage(next: Page, newTask = false) {
+    if (next === page && !newTask) {
+      setNavigationRevision(current => current + 1);
+      return true;
+    }
+    if ((settingsDirty || serviceDirty || Object.values(subtitleDirty).some(Boolean)) && !await canLeave()) return false;
     setSettingsDirty(false);
+    setSubtitleDirty({});
+    if (newTask) setSelectedTaskId(undefined);
+    if (next !== 'tasks') setCreatedTaskId(undefined);
     setActivePage(next);
+    setNavigationRevision(current => current + 1);
+    return true;
   }
   const [draft, setDraft] = useState<DraftTask>({
     inputPath: "",
@@ -111,10 +141,18 @@ export function App() {
     setChain: actions.setTranslationServiceChain,
   };
   useEffect(() => localStorage.setItem("videosubtitle-theme", theme), [theme]);
+  useLayoutEffect(() => {
+    headingRef.current?.focus({ preventScroll: true });
+    const scrollRoot = document.scrollingElement;
+    if (scrollRoot) { scrollRoot.scrollTop = 0; scrollRoot.scrollLeft = 0; }
+  }, [page, navigationRevision]);
 
   return (
     <main className="studio" data-theme={theme}>
-      <WindowTitleBar />
+      <WindowTitleBar onRequestClose={async () => {
+        if (!await canLeave()) return false;
+        return !running || await confirm({title: '退出应用', message: `还有 ${running} 个未完成任务。退出会中断处理，已保存的进度可在下次启动后继续。`, confirmLabel: '退出应用', cancelLabel: '继续处理'});
+      }}/>
       <aside className="navigation">
         <a
           className="brand"
@@ -159,7 +197,7 @@ export function App() {
           <div>
             {health?.status === "online"
               ? "本地引擎已连接"
-              : "正在连接本地引擎"}
+              : health?.status === 'offline' ? '本地引擎未连接' : "正在连接本地引擎"}
             <small>
               {health?.version ? `v${health.version}` : "VideoSubtitle"} ·{" "}
               {wsConnected ? "实时同步" : "等待同步"}
@@ -173,6 +211,7 @@ export function App() {
             我的工作空间 <ChevronRight size={14} /> <b>{active.label}</b>
           </span>
           <div>
+            <button type="button" onClick={() => setPage("workspace", true)}><Plus size={16} />新建任务</button>
             {isTauri() ? (
               <button
                 type="button"
@@ -198,6 +237,7 @@ export function App() {
               type="button"
               className="icon-button"
               aria-label="刷新"
+              disabled={loading}
               onClick={actions.refresh}
             >
               <RefreshCw size={18} className={loading ? "spin" : ""} />
@@ -207,7 +247,7 @@ export function App() {
         <div className="page-content">
           <div className="page-heading">
             <div>
-              <h1>{active.title}</h1>
+              <h1 ref={headingRef} tabIndex={-1}>{page === 'workspace' && selectedTask ? selectedTask.input_type === 'batch' ? '批量任务' : '字幕工作区' : active.title}</h1>
               <p>{active.description}</p>
             </div>
             <div className="heading-stats">
@@ -221,10 +261,11 @@ export function App() {
               <button
                 onClick={() => {
                   setLocalError("");
-                  actions.refresh();
+                  actions.clearError();
+                  if (health?.status !== 'online') actions.refresh();
                 }}
               >
-                重新连接
+                {health?.status === 'online' ? '关闭提示' : '重新连接'}
               </button>
             </div>
           ) : null}
@@ -235,14 +276,24 @@ export function App() {
                 draft={draft}
                 setDraft={setDraft}
                 task={selectedTask}
+                onDirtyChange={onSubtitleDirty}
+                children={tasks.filter(task => selectedTask?.child_task_ids?.includes(task.id))}
+                onOpenChild={async task => {
+                  if (await canLeave()) {setSelectedTaskId(task.id); setNavigationRevision(current => current + 1);}
+                }}
                 backendUrl={config.backend_url}
                 actions={{
                   createTask: async (payload) => {
-                    await actions.createTask(payload);
-                    setPage("tasks");
+                    const created = await actions.createTask(payload);
+                    setCreatedTaskId(created.id);
+                    setSelectedTaskId(undefined);
+                    await setPage("tasks");
                   },
                   pauseTask: actions.pauseTask,
                   resumeTask: actions.resumeTask,
+                  cancelTask: actions.cancelTask,
+                  deleteTask: actions.deleteTask,
+                  downloadArtifact: actions.downloadArtifact,
                 }}
               />
               <div className="workspace-footnotes">
@@ -287,15 +338,16 @@ export function App() {
             <>
               <TaskList
                 tasks={tasks}
+                createdTaskId={createdTaskId}
+                onDirtyChange={onSubtitleDirty}
                 onPause={actions.pauseTask}
                 onResume={actions.resumeTask}
                 backendUrl={config.backend_url}
                 onCancel={actions.cancelTask}
                 onDelete={actions.deleteTask}
                 onDownload={actions.downloadArtifact}
-                onOpen={(task) => {
-                  setSelectedTaskId(task.id);
-                  setPage("workspace");
+                onOpen={async (task) => {
+                  if (await setPage("workspace")) setSelectedTaskId(task.id);
                 }}
               />
               <details className="diagnostics">
@@ -311,7 +363,7 @@ export function App() {
             </>
           ) : null}
           {page === "services" ? (
-            <TranslationServiceManager config={config} actions={services} />
+            <TranslationServiceManager config={config} actions={services} onDirtyChange={setServiceDirty}/>
           ) : null}
           {page === "settings" ? (
             <>

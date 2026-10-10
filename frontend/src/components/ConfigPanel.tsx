@@ -100,6 +100,7 @@ export function ConfigPanel({
             <select
               disabled={saving}
               value={config.translation.enabled ? "on" : "off"}
+              aria-label="是否翻译"
               onChange={(e) =>
                 translation({ enabled: e.target.value === "on" })
               }
@@ -113,6 +114,7 @@ export function ConfigPanel({
             <select
               disabled={saving}
               value={config.translation.target_language}
+              aria-label="目标语言"
               onChange={(e) => translation({ target_language: e.target.value })}
             >
               {languages
@@ -172,11 +174,11 @@ export function ConfigPanel({
             </small>
           </label>
           <div className="form-grid">
-            <label className="field"><span>每批对白数</span><select disabled={saving} value={config.translation.batch_size}
+            <label className="field"><span>每批对白数</span><select disabled={saving} value={config.translation.batch_size} aria-label="每批对白数"
               onChange={e => translation({batch_size: Number(e.target.value)})}>
               {[8, 16, 24, 40, 80].map(n => <option key={n} value={n}>{n} 条</option>)}
             </select><small>同时受服务请求预算限制。</small></label>
-            <label className="field"><span>每行字幕字数</span><select disabled={saving} value={config.translation.line_chars ?? 22}
+            <label className="field"><span>每行字幕字数</span><select disabled={saving} value={config.translation.line_chars ?? 22} aria-label="每行字幕字数"
               onChange={e => translation({line_chars: Number(e.target.value)})}>
               {[16, 20, 22, 28, 40].map(n => <option key={n} value={n}>{n} 字</option>)}
             </select></label>
@@ -199,7 +201,7 @@ export function ConfigPanel({
             <textarea
               disabled={saving}
               rows={5}
-              value={glossaryText}
+              value={glossaryText} aria-label="术语表"
               onChange={(e) => {
                 setGlossaryText(e.target.value);
                 setDirty(true);
@@ -249,6 +251,7 @@ export function ConfigPanel({
             <select
               disabled={saving}
               value={config.asr.device}
+              aria-label="计算设备"
               onChange={(e) =>
                 update({
                   ...config,

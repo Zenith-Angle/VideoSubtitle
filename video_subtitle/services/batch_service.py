@@ -20,6 +20,7 @@ from video_subtitle.utils.file_utils import AUDIO_EXTENSIONS, SUBTITLE_EXTENSION
 class BatchTask:
     batch_id: str
     directory: Path
+    created_at: float = field(default_factory=time.time)
     status: TaskStatus = TaskStatus.RUNNING
     child_task_ids: list[str] = field(default_factory=list)
     total: int = 0
@@ -43,6 +44,7 @@ class BatchTask:
             return {
                 "task_id": self.batch_id,
                 "id": self.batch_id,
+                "created_at": self.created_at,
                 "file_path": str(self.directory),
                 "input_path": str(self.directory),
                 "name": self.directory.name,

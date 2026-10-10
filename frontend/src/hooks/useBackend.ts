@@ -160,7 +160,7 @@ export function useBackend() {
     }
     const timer = window.setInterval(() => {
       void api.health(configRef.current.backend_url)
-        .then((health) => setState((current) => ({ ...current, health })))
+        .then((health) => setState((current) => ({ ...current, health, error: current.health?.status === 'offline' ? undefined : current.error })))
         .catch((error) => {
           void recoverTauriBackendUrl(configRef.current.backend_url).then((url) => {
             if (url) {
@@ -191,6 +191,7 @@ export function useBackend() {
     const reconnectAttempts: Record<StreamName, number> = { progress: 0, logs: 0 };
     const generation = ++wsGenerationRef.current;
     const openState = { progress: false, logs: false };
+    const authenticatedBefore = { progress: false, logs: false };
 
     const isCurrent = () => !disposed && generation === wsGenerationRef.current;
     const setConnected = () => {
@@ -201,9 +202,12 @@ export function useBackend() {
       setState((current) => ({ ...current, wsConnected: openState.progress || openState.logs }));
     };
     const markAuthenticated = (name: StreamName) => {
+      const resync = name === 'progress' && authenticatedBefore.progress;
+      authenticatedBefore[name] = true;
       openState[name] = true;
       reconnectAttempts[name] = 0;
       setConnected();
+      if (resync) void refresh();
     };
     const scheduleReconnect = (name: StreamName) => {
       if (!isCurrent() || reconnectTimers[name] !== undefined) {
@@ -331,6 +335,9 @@ export function useBackend() {
       setConfig(config: AppConfig) {
         setState((current) => ({ ...current, config }));
       },
+      clearError() {
+        setState(current => ({...current, error: undefined}));
+      },
       async saveConfig(config: AppConfig) {
         try {
           const activeUrl = configRef.current.backend_url;
@@ -418,17 +425,11 @@ export function useBackend() {
       },
       async createTask(payload: SubtitleTaskRequest) {
         try {
-          const created = await api.createTask(payload, configRef.current.backend_url).catch(async (error) => {
-            const url = await recoverTauriBackendUrl(configRef.current.backend_url);
-            if (url) {
-              setState((current) => ({ ...current, config: { ...current.config, backend_url: url } }));
-              return api.createTask(payload, url);
-            }
-            throw error;
-          });
-          setState((current) => ({ ...current, error: undefined, tasks: [normalizeTask(created), ...current.tasks] }));
+          const created = normalizeTask(await api.createTask(payload, configRef.current.backend_url));
+          setState((current) => ({ ...current, error: undefined, tasks: [created, ...current.tasks.filter(task => task.id !== created.id)] }));
+          return created;
         } catch (error) {
-          reportActionError(error);
+          throw error;
         }
       },
       async downloadArtifact(taskId: string, kind: "original" | "translated" | "streaming") {
@@ -455,7 +456,7 @@ export function useBackend() {
           const task = await api.pauseTask(taskId, configRef.current.backend_url);
           setState((current) => ({ ...current, error: undefined, tasks: current.tasks.map((item) => (item.id === taskId ? { ...item, ...normalizeTask(task) } : item)) }));
         } catch (error) {
-          reportActionError(error);
+          throw error;
         }
       },
       async resumeTask(taskId: string) {
@@ -463,7 +464,7 @@ export function useBackend() {
           const task = await api.resumeTask(taskId, configRef.current.backend_url);
           setState((current) => ({ ...current, error: undefined, tasks: current.tasks.map((item) => (item.id === taskId ? { ...item, ...normalizeTask(task) } : item)) }));
         } catch (error) {
-          reportActionError(error);
+          throw error;
         }
       },
       async cancelTask(taskId: string) {
@@ -471,7 +472,7 @@ export function useBackend() {
           const task = await api.cancelTask(taskId, configRef.current.backend_url);
           setState((current) => ({ ...current, error: undefined, tasks: current.tasks.map((item) => (item.id === taskId ? { ...item, ...normalizeTask(task) } : item)) }));
         } catch (error) {
-          reportActionError(error);
+          throw error;
         }
       },
       async deleteTask(taskId: string) {
@@ -479,7 +480,7 @@ export function useBackend() {
           await api.deleteTask(taskId, configRef.current.backend_url);
           setState((current) => ({ ...current, error: undefined, tasks: current.tasks.filter((item) => item.id !== taskId) }));
         } catch (error) {
-          reportActionError(error);
+          throw error;
         }
       },
       async clearLogs() {

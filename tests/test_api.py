@@ -15,6 +15,47 @@ def authenticated_client(app) -> TestClient:
     )
 
 
+def test_task_list_orders_single_and_batch_records_by_creation(app, monkeypatch, tmp_path):
+    from video_subtitle.api.routes import tasks as route
+    from video_subtitle.domain.enums import InputType
+    from video_subtitle.services.task_service import ManagedTask
+    from video_subtitle.services.batch_service import BatchTask
+
+    older = ManagedTask('older', tmp_path / 'old.srt', InputType.SUBTITLE, created_at=10)
+    newer = ManagedTask('newer', tmp_path / 'new.srt', InputType.SUBTITLE, created_at=30)
+    batch = BatchTask('batch', tmp_path, created_at=20)
+    monkeypatch.setattr(route.get_state().tasks, 'list', lambda: [older, newer])
+    monkeypatch.setattr(route.get_state().batches, 'list', lambda: [batch])
+    response = authenticated_client(app).get('/api/tasks')
+    assert response.status_code == 200
+    assert [task['id'] for task in response.json()] == ['newer', 'batch', 'older']
+
+
+def test_manual_edit_marks_output_pending_in_task_detail(app, tmp_path):
+    from video_subtitle.api.routes import tasks as route
+    from video_subtitle.domain.enums import InputType, TaskStatus, TaskStage
+
+    source = tmp_path / 'edit.srt'
+    source.write_text('1\n00:00:00,000 --> 00:00:02,000\n原文\n', encoding='utf8')
+    task = route.get_state().tasks.create(source, InputType.SUBTITLE, _start=False)
+    task._set_status(TaskStatus.FINISHED, TaskStage.FINISHED)
+    task.progress.detail = '任务完成'
+    state_path = tmp_path / 'run' / 'direct-translation-cache' / 'key' / 'state.json'
+    state_path.parent.mkdir(parents=True)
+    state_path.write_text(json.dumps({'schema': 'direct-translation-v1', 'events': [],
+        'entries': [{'source': {'id': 1}, 'text': '旧译文', 'state': 'ready', 'issue': ''}],
+        'summary': {'schema': 'direct-translation-v1', 'total': 1, 'ready': 1}}), encoding='utf8')
+    task.agent = {'state_path': str(state_path)}
+
+    client = authenticated_client(app)
+    response = client.post(f'/api/tasks/{task.task_id}/agent/cues', json={'cue_id': 1, 'text': '新译文'})
+    assert response.status_code == 200
+    record = client.get(f'/api/tasks/{task.task_id}').json()
+    assert record['status'] == 'needs_attention'
+    assert record['stage_detail'] == '译文修改已保存，等待重新发布'
+    assert json.loads(state_path.read_text(encoding='utf8'))['entries'][0]['text'] == '新译文'
+
+
 def test_health_config_and_models(app) -> None:
     client = authenticated_client(app)
     health = client.get("/api/health").json()

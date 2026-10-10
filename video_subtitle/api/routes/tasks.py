@@ -257,7 +257,7 @@ def list_tasks() -> list[dict]:
     state = get_state()
     records = [serialize_frontend_task(task) for task in state.tasks.list()]
     records.extend(batch.snapshot() if hasattr(batch, "snapshot") else _legacy_batch_snapshot(batch) for batch in state.batches.list())
-    return records
+    return sorted(records, key=lambda record: record.get("created_at") or 0, reverse=True)
 
 
 @router.get("/tasks/{task_id}", response_model=TaskResponse)
@@ -427,6 +427,7 @@ def edit_agent_cue(task_id: str, request: AgentEditRequest):
         from video_subtitle.domain.enums import TaskStatus, TaskStage
         entry.update(text=text, state='ready', issue='', provider='user', model='manual')
         task._set_status(TaskStatus.NEEDS_ATTENTION, TaskStage.NEEDS_ATTENTION)
+        task.progress.detail = '译文修改已保存，等待重新发布'
         record['events'].append({'action': 'manual_edit', 'message': f'用户修正字幕 {request.cue_id}，待重新发布'})
         record['events'] = record['events'][-40:]
         summary = record['summary']

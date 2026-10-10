@@ -14,6 +14,7 @@ import { useState } from "react";
 import { AgentProgress } from './AgentProgress';
 import type { TaskRecord } from "../api/types";
 import { clampProgress, stageLabel, statusLabel } from "../ui/taskHelpers";
+import { useConfirmation } from './ConfirmationProvider';
 
 export function TaskList({
   tasks,
@@ -24,8 +25,12 @@ export function TaskList({
   onDownload,
   onOpen,
   backendUrl,
+  createdTaskId,
+  onDirtyChange,
 }: {
   tasks: TaskRecord[];
+  createdTaskId?: string;
+  onDirtyChange?: (id: string, dirty: boolean) => void;
   backendUrl?: string;
   onPause: (id: string) => Promise<void>;
   onResume: (id: string) => Promise<void>;
@@ -34,9 +39,11 @@ export function TaskList({
   onDownload: (id: string, kind: "original" | "translated" | "streaming") => Promise<void>;
   onOpen?: (task: TaskRecord) => void;
 }) {
+  const confirm = useConfirmation();
   const [filter, setFilter] = useState("all");
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
+  const [errorTaskId, setErrorTaskId] = useState("");
   const [pending, setPending] = useState("");
   async function act(id: string, action: () => Promise<void>) {
     setPending(id);
@@ -45,6 +52,7 @@ export function TaskList({
       await action();
     } catch (e) {
       setError(String(e));
+      setErrorTaskId(id);
     } finally {
       setPending("");
     }
@@ -61,6 +69,7 @@ export function TaskList({
   );
   return (
     <section className="task-board">
+      {createdTaskId && tasks.some(task => task.id === createdTaskId) ? <p className="notice success" role="status">任务已创建，显示在列表首项。</p> : null}
       <div className="task-tools">
         <div className="tabs" aria-label="任务筛选">
           {[
@@ -91,11 +100,6 @@ export function TaskList({
           />
         </label>
       </div>
-      {error ? (
-        <div className="notice error" role="alert">
-          {error}
-        </div>
-      ) : null}
       {shown.length === 0 ? (
         <div className="empty-card">
           <span className="empty-glyph">
@@ -121,7 +125,7 @@ export function TaskList({
               task.overall_progress ?? task.progress,
             );
             return (
-              <article className={`result-card ${task.status}`} key={task.id}>
+              <article className={`result-card ${task.status}`} key={task.id} data-task-id={task.id}>
                 <div className="result-header">
                   <span className={`result-icon ${done ? "success" : ""}`}>
                     {done ? <CheckCircle2 size={22} /> : <FileText size={22} />}
@@ -149,8 +153,8 @@ export function TaskList({
                       <b>{progress}%</b>
                     ) : (
                       <small>
-                        {task.total_segments
-                          ? `${task.total_segments} ${task.agent?.schema === 'direct-translation-v1' ? '个对白单元' : '条字幕'}`
+                        {task.input_type === 'batch' ? `${task.total_segments || 0} 个文件` : task.total_segments
+                          ? `${task.total_segments} ${task.input_type === 'batch' ? '个文件' : task.agent?.schema === 'direct-translation-v1' ? '个对白单元' : '条字幕'}`
                           : "单音轨翻译"}
                       </small>
                     )}
@@ -170,7 +174,7 @@ export function TaskList({
                   {task.warnings?.length ? (
                     <p className="notice warning">{task.warnings.join("；")}</p>
                   ) : null}
-                  <AgentProgress task={task} backendUrl={backendUrl} />
+                  <AgentProgress task={task} backendUrl={backendUrl} onDirtyChange={onDirtyChange} />
                 </div>
                 <div className="result-footer">
                   <span>
@@ -216,7 +220,7 @@ export function TaskList({
                         暂停
                       </button>
                     ) : null}
-                    {["paused", "needs_attention", "failed", "cancelled"].includes(task.status) ? (
+                    {["paused", "needs_attention", "failed", "cancelled"].includes(task.status) && (task.input_type !== 'batch' || task.status === 'paused') ? (
                       <button
                         disabled={Boolean(pending)}
                         onClick={() =>
@@ -243,9 +247,9 @@ export function TaskList({
                         aria-label={`移除任务 ${task.name || task.id}`}
                         title="移除任务记录"
                         disabled={Boolean(pending)}
-                        onClick={() =>
-                          void act(task.id, () => onDelete(task.id))
-                        }
+                        onClick={async () => {
+                          if (await confirm({title: '移除任务记录', message: task.input_type === 'batch' ? `移除“${task.name || task.id}”及其文件任务记录？字幕和原始文件会保留。` : `移除“${task.name || task.id}”的记录？字幕和原始文件会保留。`, confirmLabel: '移除记录', cancelLabel: '保留任务'})) void act(task.id, () => onDelete(task.id));
+                        }}
                       >
                         {pending === task.id ? (
                           <Loader2 size={16} className="spin" />
@@ -256,6 +260,7 @@ export function TaskList({
                     )}
                   </div>
                 </div>
+                {error && errorTaskId === task.id ? <p className="notice error" role="alert">{error}</p> : null}
               </article>
             );
           })}

@@ -170,6 +170,7 @@ class ManagedTask(TaskCallbacks):
             return {
                 "task_id": self.task_id,
                 "id": self.task_id,
+                "created_at": self.created_at,
                 "file_path": str(self.file_path),
                 "input_path": str(self.file_path),
                 "name": self.file_path.name,
@@ -337,7 +338,7 @@ class TaskRegistry:
                 task = self.create(Path(record['file_path']), InputType(record['input_type']),
                     **record['options'], _task_id=task_id, _start=False)
                 snapshot = record['snapshot']
-                task.created_at = snapshot.get('created_at') or task.created_at
+                task.created_at = snapshot.get('created_at') or path.stat().st_mtime
                 task.agent = snapshot.get('agent') or {}
                 task.original_artifact = record.get('original_artifact')
                 result = snapshot.get('result')

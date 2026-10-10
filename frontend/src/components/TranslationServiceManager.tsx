@@ -15,7 +15,8 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useConfirmation } from './ConfirmationProvider';
 import type {
   AppConfig,
   CredentialAction,
@@ -77,10 +78,13 @@ function testMessage(result: LlmProfileTestResponse): string {
 export function TranslationServiceManager({
   config,
   actions,
+  onDirtyChange,
 }: {
   config: AppConfig;
   actions: TranslationServiceActions;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
+  const confirm = useConfirmation();
   const services = useMemo(
     () => config.llm_profiles.filter(isRemoteService),
     [config.llm_profiles],
@@ -296,7 +300,7 @@ export function TranslationServiceManager({
       profile.id === config.translation.primary_profile
         ? "删除主要服务后将自动切换回 DeepSeek Flash。"
         : "删除后将同时从故障转移链中移除。";
-    if (!window.confirm(`确定删除“${profile.name}”吗？\n${fallbackMessage}`))
+    if (!await confirm({title: '删除翻译服务', message: `删除“${profile.name}”？${fallbackMessage}`, confirmLabel: '删除服务', cancelLabel: '保留服务'}))
       return;
     setPending(`delete:${profile.id}`);
     setError(undefined);
@@ -641,6 +645,7 @@ export function TranslationServiceManager({
           }
           onSave={(makePrimary) => void saveEditor(makePrimary)}
           onClose={() => !pending && setEditor(undefined)}
+          onDirtyChange={onDirtyChange}
         />
       ) : null}
     </div>
@@ -659,6 +664,7 @@ function ServiceDialog({
   onTest,
   onSave,
   onClose,
+  onDirtyChange,
 }: {
   editor: EditorState;
   showKey: boolean;
@@ -671,6 +677,7 @@ function ServiceDialog({
   onTest: () => void;
   onSave: (makePrimary: boolean) => void;
   onClose: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const { draft, credentialAction, apiKey, mode } = editor;
   const fingerprint = translationServiceFingerprint(
@@ -683,10 +690,37 @@ function ServiceDialog({
   const busy = Boolean(pending);
   const dialogRef = useRef<HTMLElement>(null);
   const [section, setSection] = useState("connection");
-
+  const bodyRef = useRef<HTMLFieldSetElement>(null);
+  const errorRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {if (bodyRef.current) bodyRef.current.scrollTop = 0;}, [section]);
   useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busy) onClose();
+    if (error) {
+      if (bodyRef.current) bodyRef.current.scrollTop = 0;
+      errorRef.current?.focus({preventScroll: true});
+    }
+  }, [error]);
+  const editorSnapshot = JSON.stringify(editor);
+  const initialSnapshot = useRef(editorSnapshot);
+  const previousFocus = useRef(document.activeElement as HTMLElement | null);
+  const confirm = useConfirmation();
+  useEffect(() => {
+    onDirtyChange?.(editorSnapshot !== initialSnapshot.current);
+    return () => onDirtyChange?.(false);
+  }, [editorSnapshot, onDirtyChange]);
+  async function dismiss() {
+    if (!busy && (editorSnapshot === initialSnapshot.current || await confirm({title: '服务尚未保存', message: '关闭会放弃这些服务修改。', confirmLabel: '放弃修改', cancelLabel: '保留修改'}))) onClose();
+  }
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      previousFocus.current?.focus({preventScroll: true});
+    };
+  }, []);
+
+  function handleKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
+      if (event.key === "Escape" && !busy) {event.stopPropagation(); void dismiss();}
       if (event.key === "Tab") {
         const nodes = dialogRef.current?.querySelectorAll<HTMLElement>(
           "button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)",
@@ -704,16 +738,13 @@ function ServiceDialog({
           first?.focus();
         }
       }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [busy, onClose]);
+  }
 
   return (
     <div
       className="service-dialog-backdrop"
       onMouseDown={(event) =>
-        event.target === event.currentTarget && !busy && onClose()
+        event.target === event.currentTarget && !busy && dismiss()
       }
     >
       <section
@@ -722,6 +753,7 @@ function ServiceDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="service-dialog-title"
+        onKeyDown={handleKeyDown}
       >
         <header>
           <div>
@@ -735,7 +767,7 @@ function ServiceDialog({
             type="button"
             aria-label="关闭服务编辑器"
             disabled={busy}
-            onClick={onClose}
+            onClick={dismiss}
           >
             <X size={16} />
           </button>
@@ -748,6 +780,15 @@ function ServiceDialog({
             <button
               role="tab"
               aria-selected={section === id}
+              tabIndex={section === id ? 0 : -1}
+              onKeyDown={event => {
+                if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+                  event.preventDefault();
+                  const next = event.key === 'Home' ? 'connection' : event.key === 'End' ? 'budget' : section === 'connection' ? 'budget' : 'connection';
+                  setSection(next);
+                  requestAnimationFrame(() => dialogRef.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus());
+                }
+              }}
               key={id}
               onClick={() => setSection(id)}
             >
@@ -755,9 +796,9 @@ function ServiceDialog({
             </button>
           ))}
         </div>
-        <fieldset disabled={busy} className="service-dialog-body">
+        <fieldset ref={bodyRef} disabled={busy} className="service-dialog-body">
           {error ? (
-            <div className="service-operation-error" role="alert">
+            <div ref={errorRef} tabIndex={-1} className="service-operation-error" role="alert">
               <AlertCircle size={14} />
               {error}
             </div>
@@ -801,7 +842,7 @@ function ServiceDialog({
                   onChange={(event) =>
                     updateDraft({ model_name: event.target.value })
                   }
-                  placeholder="例如：DeepSeek V4 Flash"
+                  placeholder="例如：DeepSeek Flash"
                 />
               </label>
               <label className="field">
@@ -811,7 +852,7 @@ function ServiceDialog({
                   onChange={(event) =>
                     updateDraft({ model: event.target.value })
                   }
-                  placeholder="deepseek-v4.1-flash-expires-on-0910"
+                  placeholder="deepseek-flash"
                 />
               </label>
               <label className="field service-url-field">

@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 
 const desktop = isTauri();
 
-export function WindowTitleBar() {
+export function WindowTitleBar({onRequestClose}: {onRequestClose?: () => Promise<boolean>}) {
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
@@ -59,7 +59,7 @@ export function WindowTitleBar() {
         <button type="button" onClick={() => void toggleMaximize()} aria-label={maximized ? "还原" : "最大化"} title={maximized ? "还原" : "最大化"}>
           {maximized ? <Copy size={14} /> : <Square size={13} />}
         </button>
-        <button className="window-close" type="button" onClick={() => void window.close()} aria-label="关闭" title="关闭">
+        <button className="window-close" type="button" onClick={async () => {if (!onRequestClose || await onRequestClose()) await window.close();}} aria-label="关闭" title="关闭">
           <X size={17} />
         </button>
       </div>

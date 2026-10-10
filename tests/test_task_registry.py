@@ -14,6 +14,17 @@ from video_subtitle.infra.errors import TranslationInterrupted
 from video_subtitle.infra.errors import AgentNeedsAttention
 
 
+def test_creation_time_survives_restart_and_state_changes(config_manager, tmp_path):
+    registry = TaskRegistry(config_manager)
+    task = registry.create(tmp_path / 'chronology.srt', InputType.SUBTITLE, _start=False)
+    created_at = task.created_at
+    task._set_status(TaskStatus.PAUSED, TaskStage.PENDING)
+    registry._save(task)
+    restored = TaskRegistry(config_manager).get(task.task_id)
+    assert restored is not None
+    assert restored.snapshot()['created_at'] == created_at
+
+
 def test_managed_task_message_cursor_survives_history_trimming() -> None:
     task = ManagedTask("task-1", Path("demo.srt"), InputType.SUBTITLE)
     task._max_messages = 2
