@@ -1,0 +1,22 @@
+diff --git a/release/MODELS.txt b/release/MODELS.txt
+index 350c775..cccad41 100644
+--- a/release/MODELS.txt
++++ b/release/MODELS.txt
+@@ -5,4 +5,4 @@ VideoSubtitle release model policy
+ - For a portable package, place a complete models directory under release\models,
+   or configure an absolute model path in config.json.
+ - User configuration file: release\config.json (auto-created on first run).
+-  If this file does not exist, the backend falls back to default settings.
++  If this file does not exist, the backend falls back to default settings.
+\ No newline at end of file
+diff --git a/release/run-backend.ps1 b/release/run-backend.ps1
+index 2b9a7c8..9375d55 100644
+--- a/release/run-backend.ps1
++++ b/release/run-backend.ps1
+@@ -8,4 +8,4 @@ if (Test-Path $pythonExe) {
+     & $pythonExe -m video_subtitle.main @args
+ } else {
+     & "python" -m video_subtitle.main @args
+-}
++}
+\ No newline at end of file
