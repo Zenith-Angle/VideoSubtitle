@@ -90,8 +90,8 @@ export const defaultConfig: AppConfig = {
       api_key_env: "",
       request_retries: 2,
       max_cues_per_request: 80,
-      max_request_chars: 48_000,
-      max_output_tokens: 8_192,
+      max_request_chars: 500_000,
+      max_output_tokens: 65_536,
       thinking: "disabled",
       reasoning_effort: "",
       timeout: 180,
@@ -271,6 +271,9 @@ export const api = {
   },
   resumeTask(taskId: string, backendUrl?: string) {
     return request<TaskRecord>(`/api/tasks/${encodeURIComponent(taskId)}/resume`, { method: "POST" }, backendUrl);
+  },
+  retryTask(taskId: string, backendUrl?: string) {
+    return request<TaskRecord>(`/api/tasks/${encodeURIComponent(taskId)}/retry`, { method: "POST" }, backendUrl);
   },
   cancelTask(taskId: string, backendUrl?: string) {
     return request<TaskRecord>(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, { method: "POST" }, backendUrl);

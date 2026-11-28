@@ -278,6 +278,9 @@ export function TranslationServiceManager({ config, actions }: {
                 </div>
                 <span>{profile.model_name || profile.model || "未设置模型"}</span>
                 {profile.model_name && profile.model_name !== profile.model ? <code>{profile.model}</code> : null}
+                <span className="service-capacity-summary">
+                  {(profile.max_request_chars ?? 500_000).toLocaleString()} 字符 · {(profile.max_output_tokens ?? 65_536).toLocaleString()} Tokens
+                </span>
                 <div className="service-state-line">
                   <span className={credentialLabel(profile) === "缺少密钥" ? "danger" : ""}><KeyRound size={11} />{credentialLabel(profile)}</span>
                   {currentRecord?.status === "success" ? <span className="success"><CheckCircle2 size={11} />已验证</span> : null}
@@ -393,6 +396,12 @@ function ServiceDialog({ editor, showKey, setShowKey, updateDraft, updateCredent
             <label className="field service-url-field"><span>Base URL</span><input value={draft.base_url || ""} onChange={(event) => updateDraft({ base_url: event.target.value })} placeholder="https://api.example.com" /></label>
           </div>
 
+          <div className="service-capacity-fields" aria-label="长字幕容量">
+            <div><span className="subheading">长字幕容量</span><small>请求过长时会按此容量自动分块</small></div>
+            <label className="field"><span>单次请求字符</span><input type="number" min={4096} max={500000} step={1024} value={draft.max_request_chars ?? 500000} onChange={(event) => updateDraft({ max_request_chars: Math.min(500000, Math.max(4096, Number(event.target.value) || 500000)) })} /></label>
+            <label className="field"><span>最大输出 Tokens</span><input type="number" min={512} max={262144} step={512} value={draft.max_output_tokens ?? 65536} onChange={(event) => updateDraft({ max_output_tokens: Math.min(262144, Math.max(512, Number(event.target.value) || 65536)) })} /></label>
+          </div>
+
           <div className="auth-mode-field">
             <span className="subheading">鉴权方式</span>
             <div className="segmented auth-mode-segmented" aria-label="鉴权方式">
@@ -422,8 +431,6 @@ function ServiceDialog({ editor, showKey, setShowKey, updateDraft, updateCredent
               <label className="field"><span>请求重试</span><input type="number" min={0} max={5} value={draft.request_retries ?? 2} onChange={(event) => updateDraft({ request_retries: Math.min(5, Math.max(0, Number(event.target.value) || 0)) })} /></label>
               <label className="field"><span>超时（秒）</span><input type="number" min={5} max={600} value={draft.timeout ?? 60} onChange={(event) => updateDraft({ timeout: Number(event.target.value) || 60 })} /></label>
               <label className="field"><span>单次字幕条数</span><input type="number" min={1} max={500} value={draft.max_cues_per_request ?? 80} onChange={(event) => updateDraft({ max_cues_per_request: Math.min(500, Math.max(1, Number(event.target.value) || 80)) })} /></label>
-              <label className="field"><span>单次请求字符</span><input type="number" min={4096} max={500000} step={1024} value={draft.max_request_chars ?? 48000} onChange={(event) => updateDraft({ max_request_chars: Math.min(500000, Math.max(4096, Number(event.target.value) || 48000)) })} /></label>
-              <label className="field"><span>最大输出 Tokens</span><input type="number" min={512} max={262144} step={512} value={draft.max_output_tokens ?? 8192} onChange={(event) => updateDraft({ max_output_tokens: Math.min(262144, Math.max(512, Number(event.target.value) || 8192)) })} /></label>
               <label className="field"><span>Thinking</span><select value={draft.thinking || ""} onChange={(event) => updateDraft({ thinking: event.target.value as LlmProfile["thinking"] })}><option value="">不发送</option><option value="disabled">关闭</option><option value="enabled">开启</option></select></label>
               <label className="field"><span>Reasoning effort</span><select value={draft.reasoning_effort || ""} onChange={(event) => updateDraft({ reasoning_effort: event.target.value as LlmProfile["reasoning_effort"] })}><option value="">不发送</option><option value="high">high</option><option value="max">max</option></select></label>
               <label className="field service-prompt-field"><span>系统提示词</span><textarea rows={4} value={draft.system_prompt || ""} onChange={(event) => updateDraft({ system_prompt: event.target.value })} /></label>

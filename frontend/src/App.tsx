@@ -88,7 +88,7 @@ export function App() {
           <ModelPanel models={models} />
         </aside>
         <section className="center-rail">
-          <TaskList tasks={tasks} onPause={actions.pauseTask} onResume={actions.resumeTask} onCancel={actions.cancelTask} onDelete={actions.deleteTask} onDownload={actions.downloadArtifact} />
+          <TaskList tasks={tasks} onPause={actions.pauseTask} onResume={actions.resumeTask} onRetry={actions.retryTask} onCancel={actions.cancelTask} onDelete={actions.deleteTask} onDownload={actions.downloadArtifact} />
           <LogPanel logs={logs} recentLogCount={recentLogCount} onClear={actions.clearLogs} />
         </section>
         <aside className="right-rail">

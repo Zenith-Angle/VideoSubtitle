@@ -132,6 +132,76 @@ def test_task_registry_marks_finished(monkeypatch, config_manager, tmp_path) -> 
     assert task.messages[-1]["type"] == "finished"
 
 
+def test_task_registry_retries_same_task_from_failed_stage(monkeypatch, config_manager, tmp_path) -> None:
+    output = tmp_path / "movie.srt"
+    calls = {"initial": 0, "retry": 0}
+
+    def fake_run_subtitle(self, subtitle_path, source_lang, glossary, callbacks):
+        calls["initial"] += 1
+
+        def resume(retry_callbacks):
+            calls["retry"] += 1
+            retry_callbacks.on_stage(TaskStage.TRANSLATING, "正在重试翻译")
+            output.write_text("translated", encoding="utf-8")
+            return TaskResult(None, output, "ja", 1, 0.01)
+
+        self._set_retry_checkpoint(TaskStage.TRANSLATING, resume, remote=False)
+        callbacks.on_stage(TaskStage.TRANSLATING, "首次翻译")
+        raise RuntimeError("远程服务暂时不可用")
+
+    monkeypatch.setattr("video_subtitle.services.task_service.TaskService.run_subtitle", fake_run_subtitle)
+    registry = TaskRegistry(config_manager)
+    source = tmp_path / "movie_JP.srt"
+    source.write_text("1\n00:00:00,000 --> 00:00:01,000\nx\n", encoding="utf-8")
+
+    task = registry.create(source, InputType.SUBTITLE, source_lang="ja")
+    task.thread.join(timeout=2)
+
+    assert task.progress.status == TaskStatus.FAILED
+    assert task.failed_stage == TaskStage.TRANSLATING
+    assert task.retry_stage == TaskStage.TRANSLATING
+    assert task.can_retry is True
+
+    retried = registry.retry(task.task_id)
+    assert retried is task
+    task.thread.join(timeout=2)
+
+    assert task.progress.status == TaskStatus.FINISHED
+    assert task.result is not None and task.result.chinese_srt == output
+    assert calls == {"initial": 1, "retry": 1}
+    assert task.attempt_generation == 1
+
+
+def test_task_registry_rejects_retry_while_retry_attempt_is_running(monkeypatch, config_manager, tmp_path) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    output = tmp_path / "movie.srt"
+
+    def fake_run_subtitle(self, subtitle_path, source_lang, glossary, callbacks):
+        def resume(retry_callbacks):
+            entered.set()
+            release.wait(timeout=2)
+            return TaskResult(None, output, "ja", 1, 0.01)
+
+        self._set_retry_checkpoint(TaskStage.TRANSLATING, resume, remote=False)
+        callbacks.on_stage(TaskStage.TRANSLATING, "首次翻译")
+        raise RuntimeError("失败")
+
+    monkeypatch.setattr("video_subtitle.services.task_service.TaskService.run_subtitle", fake_run_subtitle)
+    registry = TaskRegistry(config_manager)
+    source = tmp_path / "movie_JP.srt"
+    source.write_text("x", encoding="utf-8")
+    task = registry.create(source, InputType.SUBTITLE)
+    task.thread.join(timeout=2)
+
+    registry.retry(task.task_id)
+    assert entered.wait(timeout=1)
+    with pytest.raises(RuntimeError, match="任务状态已改变|尚未退出"):
+        registry.retry(task.task_id)
+    release.set()
+    task.thread.join(timeout=2)
+
+
 def test_video_task_passes_explicit_source_language_to_asr(monkeypatch, config_manager, tmp_path) -> None:
     captured: dict[str, object] = {}
     output = tmp_path / "movie.srt"

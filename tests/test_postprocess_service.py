@@ -23,7 +23,10 @@ class EchoTranslation:
     def complete(self, prompt, **kwargs):
         self.calls += 1
         payload = json.loads(prompt)
-        cues = [dict(cue, text=f"中文 {cue['id']}") for cue in payload["core_document"]["cues"]]
+        cues = [
+            dict(dict(zip(payload["cue_columns"], row, strict=True)), text=f"中文 {row[0]}")
+            for row in payload["core_cues"]
+        ]
         return CompletionResponse(json.dumps({"cues": cues}, ensure_ascii=False), "echo", "model", {}, "stop")
 
 

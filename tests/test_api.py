@@ -153,6 +153,45 @@ def test_uploaded_task_has_single_owner_and_downloadable_artifacts(app, monkeypa
     assert client.post("/api/tasks", json={"upload_id": upload["upload_id"], "kind": "subtitle"}).status_code == 404
 
 
+def test_retry_endpoint_reuses_failed_task_id(app, tmp_path, monkeypatch) -> None:
+    from video_subtitle.domain.enums import TaskStage
+    from video_subtitle.domain.models import TaskResult
+    from video_subtitle.services.task_service import TaskService
+    import video_subtitle.api.routes.tasks as tasks_route
+
+    output = tmp_path / "scene.srt"
+
+    def fake_run_subtitle(self, subtitle_path, source_lang, glossary, callbacks):
+        def resume(retry_callbacks):
+            output.write_text("translated", encoding="utf-8")
+            return TaskResult(None, output, "ja", 1, 0.01)
+
+        self._set_retry_checkpoint(TaskStage.TRANSLATING, resume, remote=False)
+        callbacks.on_stage(TaskStage.TRANSLATING, "首次翻译")
+        raise RuntimeError("远程服务暂时不可用")
+
+    monkeypatch.setattr(TaskService, "run_subtitle", fake_run_subtitle)
+    source = tmp_path / "scene_JP.srt"
+    source.write_text("1\n00:00:00,000 --> 00:00:01,000\nx\n", encoding="utf-8")
+    client = authenticated_client(app)
+    created = client.post("/api/tasks", json={"input_path": str(source), "kind": "subtitle"})
+    task_id = created.json()["id"]
+    task = tasks_route.get_state().tasks.get(task_id)
+    assert task is not None and task.thread is not None
+    task.thread.join(timeout=2)
+
+    failed = client.get(f"/api/tasks/{task_id}").json()
+    assert failed["status"] == "failed"
+    assert failed["failed_stage"] == "translating"
+    assert failed["can_retry"] is True
+
+    retried = client.post(f"/api/tasks/{task_id}/retry")
+    assert retried.status_code == 200
+    assert retried.json()["id"] == task_id
+    task.thread.join(timeout=2)
+    assert client.get(f"/api/tasks/{task_id}").json()["status"] == "completed"
+
+
 def test_config_chain_api(app) -> None:
     client = authenticated_client(app)
     response = client.put("/api/config/llm/chain", json={"chain": ["deepseek_flash", "local_ct2_nllb"]})

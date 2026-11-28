@@ -86,7 +86,7 @@ class OpenAICompletionConfig:
     auth_mode: Literal["bearer", "none"] = "bearer"
     allow_insecure_http: bool = False
     request_retries: int = 2
-    max_output_tokens: int = 8192
+    max_output_tokens: int = 65536
     profile_id: str = ""
 
 
@@ -434,7 +434,7 @@ def build_completion_client(config_manager_or_config: Any, warnings: list[str] |
                     auth_mode=auth_mode,  # type: ignore[arg-type]
                     allow_insecure_http=bool(profile.get("allow_insecure_http", False)),
                     request_retries=int(profile.get("request_retries", 2)),
-                    max_output_tokens=int(profile.get("max_output_tokens", 8192)),
+                    max_output_tokens=int(profile.get("max_output_tokens", 65536)),
                     profile_id=str(name),
                 )))
             else:

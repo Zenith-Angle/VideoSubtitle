@@ -42,8 +42,8 @@ REMOTE_PROVIDERS = {"openai-compatible", "openai_compatible", "openai-completion
 ENV_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 REMOTE_LONG_DOCUMENT_DEFAULTS = {
     "max_cues_per_request": 80,
-    "max_request_chars": 48_000,
-    "max_output_tokens": 8_192,
+    "max_request_chars": 500_000,
+    "max_output_tokens": 65_536,
 }
 
 

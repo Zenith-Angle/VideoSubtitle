@@ -50,6 +50,9 @@ export interface TaskRecord {
   workflow_mode?: WorkflowMode | string;
   content_profile?: ContentProfile | string;
   stage?: string;
+  failed_stage?: string;
+  retry_stage?: string;
+  can_retry?: boolean;
   progress?: number;
   overall_progress?: number;
   stage_progress?: number;

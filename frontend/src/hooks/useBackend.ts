@@ -466,6 +466,14 @@ export function useBackend() {
           reportActionError(error);
         }
       },
+      async retryTask(taskId: string) {
+        try {
+          const task = await api.retryTask(taskId, configRef.current.backend_url);
+          setState((current) => ({ ...current, error: undefined, tasks: current.tasks.map((item) => (item.id === taskId ? { ...item, ...normalizeTask(task) } : item)) }));
+        } catch (error) {
+          reportActionError(error);
+        }
+      },
       async cancelTask(taskId: string) {
         try {
           const task = await api.cancelTask(taskId, configRef.current.backend_url);

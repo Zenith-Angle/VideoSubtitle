@@ -104,6 +104,19 @@ describe("backend client session", () => {
     await expect(api.listTasks()).rejects.toThrow("plain failure");
   });
 
+  it("retries a failed task through the dedicated endpoint", async () => {
+    setSessionToken("r".repeat(32));
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(jsonResponse({
+      id: "task 1",
+      status: "running",
+    }));
+
+    await api.retryTask("task 1", "http://127.0.0.1:18923");
+
+    expect(fetchMock.mock.calls[0][0]).toBe("http://127.0.0.1:18923/api/tasks/task%201/retry");
+    expect(fetchMock.mock.calls[0][1]?.method).toBe("POST");
+  });
+
   it("tests a saved LLM profile with explicit cost acknowledgement", async () => {
     setSessionToken("t".repeat(32));
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(jsonResponse({

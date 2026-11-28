@@ -7,7 +7,7 @@ import {
 } from "./translationServices";
 
 describe("translation service long-document settings", () => {
-  it("persists conservative defaults in the service payload", () => {
+  it("persists long-film defaults in the service payload", () => {
     const draft = createTranslationServiceDraft();
     const payload = translationServicePayload({
       ...draft,
@@ -17,8 +17,8 @@ describe("translation service long-document settings", () => {
     });
 
     expect(payload.max_cues_per_request).toBe(80);
-    expect(payload.max_request_chars).toBe(48_000);
-    expect(payload.max_output_tokens).toBe(8_192);
+    expect(payload.max_request_chars).toBe(500_000);
+    expect(payload.max_output_tokens).toBe(65_536);
   });
 
   it("invalidates a successful probe when long-document limits change", () => {

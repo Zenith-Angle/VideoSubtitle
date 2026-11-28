@@ -359,6 +359,20 @@ def resume_task(task_id: str) -> TaskResponse:
     return serialize_task(task)
 
 
+@router.post("/tasks/{task_id}/retry", response_model=TaskResponse)
+def retry_task(task_id: str) -> TaskResponse:
+    state = get_state()
+    if state.batches.get(task_id):
+        raise HTTPException(status_code=409, detail="批量任务暂不支持阶段重试")
+    try:
+        task = state.tasks.retry(task_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="任务不存在") from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return serialize_task(task)
+
+
 @router.websocket("/ws/tasks/{task_id}")
 async def task_ws(websocket: WebSocket, task_id: str) -> None:
     task = get_state().tasks.get(task_id)

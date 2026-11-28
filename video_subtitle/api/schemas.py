@@ -59,6 +59,9 @@ class TaskResponse(BaseModel):
     input_type: str
     status: str
     stage: str
+    failed_stage: str | None = None
+    retry_stage: str | None = None
+    can_retry: bool = False
     progress: dict[str, Any]
     error: str | None = None
     result: dict[str, Any] | None = None

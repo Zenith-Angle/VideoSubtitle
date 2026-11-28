@@ -1,4 +1,4 @@
-import { Activity, AlertTriangle, Download, Pause, Play, Square, Trash2 } from "lucide-react";
+import { Activity, AlertTriangle, Download, Pause, Play, RotateCcw, Square, Trash2 } from "lucide-react";
 import type { TaskRecord, TaskStatus } from "../api/types";
 import { clampProgress, stageLabel, statusLabel, taskProgressCaption, taskStageDetail, workflowModeLabel } from "../ui/taskHelpers";
 
@@ -6,6 +6,7 @@ export function TaskList({
   tasks,
   onPause,
   onResume,
+  onRetry,
   onCancel,
   onDelete,
   onDownload,
@@ -13,6 +14,7 @@ export function TaskList({
   tasks: TaskRecord[];
   onPause: (taskId: string) => Promise<void>;
   onResume: (taskId: string) => Promise<void>;
+  onRetry: (taskId: string) => Promise<void>;
   onCancel: (taskId: string) => Promise<void>;
   onDelete: (taskId: string) => Promise<void>;
   onDownload: (taskId: string, kind: "original" | "translated") => Promise<void>;
@@ -33,7 +35,7 @@ export function TaskList({
                 <span className={`workflow-badge ${task.workflow_mode === "advanced" ? "advanced" : "basic"}`}>{workflowModeLabel(task.workflow_mode)}</span>
                 <span className={`status ${status}`}>{statusLabel(task.status)}</span>
               </div>
-              <div className="progress-meta"><span>{stageLabel(task.stage)}</span><strong>{taskStageDetail(task, stageProgress, overallProgress)}</strong></div>
+              <div className="progress-meta"><span>{stageLabel(status === "failed" ? task.failed_stage ?? task.stage : task.stage)}</span><strong>{taskStageDetail(task, stageProgress, overallProgress)}</strong></div>
               <div className="progress-line"><div style={{ width: `${stageProgress}%` }} /></div>
               <div className="overall-progress-line"><div style={{ width: `${overallProgress}%` }} /></div>
               <div className="progress-caption">{taskProgressCaption(task, overallProgress)}</div>
@@ -56,6 +58,7 @@ export function TaskList({
               <div className="task-actions">
                 <button type="button" onClick={() => onPause(task.id)} disabled={status !== "running"}><Pause size={16} />暂停</button>
                 <button type="button" onClick={() => onResume(task.id)} disabled={status !== "paused"}><Play size={16} />恢复</button>
+                {status === "failed" ? <button type="button" onClick={() => onRetry(task.id)} disabled={!task.can_retry} aria-label="重试失败阶段" title={task.retry_stage ? `从${stageLabel(task.retry_stage)}重新尝试` : "重试失败阶段"}><RotateCcw size={16} />重试阶段</button> : null}
                 <button type="button" onClick={() => onCancel(task.id)} disabled={["completed", "failed", "cancelled"].includes(status)}><Square size={16} />取消</button>
                 <button type="button" className="delete-btn" onClick={() => onDelete(task.id)} disabled={["running", "paused"].includes(status)}><Trash2 size={16} />删除</button>
               </div>

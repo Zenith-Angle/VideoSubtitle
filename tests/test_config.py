@@ -276,8 +276,8 @@ def test_v1_remote_profile_golden_migrates_with_backup(tmp_path) -> None:
     assert profile["auth_mode"] == "bearer"
     assert profile["request_retries"] == 2
     assert profile["max_cues_per_request"] == 80
-    assert profile["max_request_chars"] == 48_000
-    assert profile["max_output_tokens"] == 8_192
+    assert profile["max_request_chars"] == 500_000
+    assert profile["max_output_tokens"] == 65_536
     persisted = json.loads(config_file.read_text(encoding="utf-8"))
     assert persisted["llm"]["profiles"]["legacy_remote"]["provider"] == "openai-completions"
     assert persisted["llm"]["profiles"]["legacy_remote"]["request_retries"] == 2
